@@ -51,6 +51,7 @@ _TRANSITIONS: dict[str, set[str]] = {
     "done":        set(),
     "cancelled":   set(),
 }
+_TERMINAL_STATUSES = frozenset(s for s, nxt in _TRANSITIONS.items() if not nxt)
 
 
 # ---------------------------------------------------------------------------
@@ -449,6 +450,10 @@ async def _transition(
 
     set_parts = ["status = ?", "updated_at = datetime('now')"]
     values: list = [target_status]
+    if target_status in _TERMINAL_STATUSES:
+        # SQL expression, not a bound parameter: binding "datetime('now')"
+        # would store the literal string instead of a timestamp.
+        set_parts.append("closed_at = datetime('now')")
 
     if extra_fields:
         for k, v in extra_fields.items():
@@ -541,7 +546,7 @@ async def done_ticket(
     db: aiosqlite.Connection = Depends(get_db),
     _current=Depends(require_auth),
 ):
-    extra: dict = {"closed_at": "datetime('now')"}
+    extra: dict = {}
     if close_summary:
         extra["close_summary"] = close_summary
     return await _transition(ticket_id, "done", db, extra_fields=extra)
