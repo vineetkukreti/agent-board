@@ -436,6 +436,7 @@ async def _transition(
     db: aiosqlite.Connection,
     extra_fields: Optional[dict] = None,
     agent_id: Optional[int] = None,
+    set_closed_at: bool = False,
 ) -> dict:
     cursor = await db.execute(
         "SELECT id, status, project_id, title FROM tickets WHERE id = ?",
@@ -449,6 +450,10 @@ async def _transition(
 
     set_parts = ["status = ?", "updated_at = datetime('now')"]
     values: list = [target_status]
+
+    if set_closed_at:
+        # Must be inlined SQL: a bound parameter would store the literal text.
+        set_parts.append("closed_at = datetime('now')")
 
     if extra_fields:
         for k, v in extra_fields.items():
@@ -516,7 +521,16 @@ async def unblock_ticket(
     db: aiosqlite.Connection = Depends(get_db),
     _current=Depends(require_auth),
 ):
-    # Resolve all active blockers for this ticket
+    # Validate first so an illegal unblock doesn't silently resolve blockers.
+    cursor = await db.execute("SELECT status FROM tickets WHERE id = ?", (ticket_id,))
+    row = await cursor.fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+    if row["status"] != "blocked":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Cannot unblock a ticket in status '{row['status']}'",
+        )
     await db.execute(
         "UPDATE blockers SET status = 'resolved', resolved_at = datetime('now') "
         "WHERE ticket_id = ? AND status = 'active'",
@@ -541,10 +555,12 @@ async def done_ticket(
     db: aiosqlite.Connection = Depends(get_db),
     _current=Depends(require_auth),
 ):
-    extra: dict = {"closed_at": "datetime('now')"}
+    extra: dict = {}
     if close_summary:
         extra["close_summary"] = close_summary
-    return await _transition(ticket_id, "done", db, extra_fields=extra)
+    return await _transition(
+        ticket_id, "done", db, extra_fields=extra, set_closed_at=True
+    )
 
 
 # ---------------------------------------------------------------------------
