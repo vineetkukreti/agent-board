@@ -449,6 +449,10 @@ async def _transition(
 
     set_parts = ["status = ?", "updated_at = datetime('now')"]
     values: list = [target_status]
+    if target_status in ("done", "cancelled"):
+        # SQL expression, not a bound parameter (binding it would store the
+        # literal string "datetime('now')").
+        set_parts.append("closed_at = datetime('now')")
 
     if extra_fields:
         for k, v in extra_fields.items():
@@ -541,7 +545,7 @@ async def done_ticket(
     db: aiosqlite.Connection = Depends(get_db),
     _current=Depends(require_auth),
 ):
-    extra: dict = {"closed_at": "datetime('now')"}
+    extra: dict = {}
     if close_summary:
         extra["close_summary"] = close_summary
     return await _transition(ticket_id, "done", db, extra_fields=extra)
