@@ -172,6 +172,7 @@ agent-board/
 - [Full user and operator guide](docs/user-guide.md) — what Agent Board is, how to use every screen, workflows, agent tracking, API, deployment, and troubleshooting.
 - [Architecture guide](docs/architecture.md) — where frontend/backend code belongs, route registration, and contribution rules.
 - [Operations guide](docs/operations.md) — local process manager, logs, hooks, watcher, flush daemon, and common local debugging commands.
+- [Ticket state machine](docs/TICKET_STATE_MACHINE.md): legal status transitions, how they are enforced, and how to run the backend tests (`cd backend && pytest`).
 - [Contributing guide](CONTRIBUTING.md) — architecture walkthrough and contribution guidelines.
 
 ---

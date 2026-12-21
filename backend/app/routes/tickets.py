@@ -340,13 +340,14 @@ async def update_ticket(
     _current=Depends(require_auth),
 ):
     cursor = await db.execute(
-        "SELECT id, project_id FROM tickets WHERE id = ?", (ticket_id,)
+        "SELECT id, project_id, status FROM tickets WHERE id = ?", (ticket_id,)
     )
     ticket = await cursor.fetchone()
     if ticket is None:
         raise HTTPException(status_code=404, detail="Ticket not found")
 
     updates: dict = {}
+    extra_sql: list[str] = []
     if body.title is not None:
         updates["title"] = body.title
     if body.description is not None:
@@ -355,7 +356,12 @@ async def update_ticket(
         valid_statuses = {"todo", "in_progress", "review", "done", "blocked", "cancelled"}
         if body.status not in valid_statuses:
             raise HTTPException(status_code=422, detail=f"status must be one of {valid_statuses}")
-        updates["status"] = body.status
+        if body.status != ticket["status"]:
+            # PUT must not bypass the lifecycle state machine.
+            _validate_transition(ticket["status"], body.status)
+            updates["status"] = body.status
+            if body.status == "done":
+                extra_sql.append("closed_at = datetime('now')")
     if body.priority is not None:
         valid = {"p0", "p1", "p2", "p3"}
         if body.priority not in valid:
@@ -374,10 +380,10 @@ async def update_ticket(
     if body.close_summary is not None:
         updates["close_summary"] = body.close_summary
 
-    if not updates:
+    if not updates and body.status is None:
         raise HTTPException(status_code=422, detail="No fields to update")
 
-    set_parts = [f"{k} = ?" for k in updates] + ["updated_at = datetime('now')"]
+    set_parts = [f"{k} = ?" for k in updates] + extra_sql + ["updated_at = datetime('now')"]
     set_clause = ", ".join(set_parts)
     values = list(updates.values()) + [ticket_id]
 
@@ -436,6 +442,7 @@ async def _transition(
     db: aiosqlite.Connection,
     extra_fields: Optional[dict] = None,
     agent_id: Optional[int] = None,
+    extra_sql: Optional[list[str]] = None,
 ) -> dict:
     cursor = await db.execute(
         "SELECT id, status, project_id, title FROM tickets WHERE id = ?",
@@ -454,6 +461,8 @@ async def _transition(
         for k, v in extra_fields.items():
             set_parts.append(f"{k} = ?")
             values.append(v)
+    if extra_sql:
+        set_parts.extend(extra_sql)
 
     values.append(ticket_id)
     await db.execute(
@@ -541,10 +550,14 @@ async def done_ticket(
     db: aiosqlite.Connection = Depends(get_db),
     _current=Depends(require_auth),
 ):
-    extra: dict = {"closed_at": "datetime('now')"}
+    # closed_at must be a SQL expression, not a bound string literal.
+    extra: dict = {}
     if close_summary:
         extra["close_summary"] = close_summary
-    return await _transition(ticket_id, "done", db, extra_fields=extra)
+    return await _transition(
+        ticket_id, "done", db, extra_fields=extra,
+        extra_sql=["closed_at = datetime('now')"],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -774,10 +787,29 @@ async def bulk_status(
         raise HTTPException(status_code=422, detail=f"status must be one of {valid}")
 
     placeholders = ",".join("?" * len(body.ticket_ids))
+    cursor = await db.execute(
+        f"SELECT id, status FROM tickets WHERE id IN ({placeholders})",
+        body.ticket_ids,
+    )
+    current = {r["id"]: r["status"] for r in await cursor.fetchall()}
+    missing = sorted(set(body.ticket_ids) - current.keys())
+    if missing:
+        raise HTTPException(status_code=404, detail=f"Tickets not found: {missing}")
+    # All-or-nothing: reject the batch if any ticket would make an illegal move.
+    illegal = sorted(
+        tid for tid, cur in current.items()
+        if cur != body.status and body.status not in _TRANSITIONS.get(cur, set())
+    )
+    if illegal:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Illegal transition to '{body.status}' for tickets: {illegal}",
+        )
+    closed_sql = ", closed_at = datetime('now')" if body.status == "done" else ""
     await db.execute(
-        f"UPDATE tickets SET status = ?, updated_at = datetime('now') "
-        f"WHERE id IN ({placeholders})",
-        [body.status, *body.ticket_ids],
+        f"UPDATE tickets SET status = ?, updated_at = datetime('now'){closed_sql} "
+        f"WHERE id IN ({placeholders}) AND status != ?",
+        [body.status, *body.ticket_ids, body.status],
     )
     await db.commit()
 
