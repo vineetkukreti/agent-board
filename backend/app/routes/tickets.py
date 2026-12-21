@@ -436,7 +436,15 @@ async def _transition(
     db: aiosqlite.Connection,
     extra_fields: Optional[dict] = None,
     agent_id: Optional[int] = None,
+    now_fields: tuple[str, ...] = (),
 ) -> dict:
+    """Move a ticket to ``target_status`` after validating the transition.
+
+    ``extra_fields`` are bound as parameters (literal values). Column names in
+    ``now_fields`` are set to SQLite's ``datetime('now')`` server-side — never
+    pass the string "datetime('now')" through ``extra_fields``, it would be
+    stored verbatim.
+    """
     cursor = await db.execute(
         "SELECT id, status, project_id, title FROM tickets WHERE id = ?",
         (ticket_id,),
@@ -449,6 +457,9 @@ async def _transition(
 
     set_parts = ["status = ?", "updated_at = datetime('now')"]
     values: list = [target_status]
+
+    for col in now_fields:
+        set_parts.append(f"{col} = datetime('now')")
 
     if extra_fields:
         for k, v in extra_fields.items():
@@ -516,6 +527,17 @@ async def unblock_ticket(
     db: aiosqlite.Connection = Depends(get_db),
     _current=Depends(require_auth),
 ):
+    # Validate first so a rejected unblock never touches blocker records.
+    cursor = await db.execute("SELECT status FROM tickets WHERE id = ?", (ticket_id,))
+    row = await cursor.fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+    if row["status"] != "blocked":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Cannot unblock a ticket in status '{row['status']}'",
+        )
+
     # Resolve all active blockers for this ticket
     await db.execute(
         "UPDATE blockers SET status = 'resolved', resolved_at = datetime('now') "
@@ -541,10 +563,12 @@ async def done_ticket(
     db: aiosqlite.Connection = Depends(get_db),
     _current=Depends(require_auth),
 ):
-    extra: dict = {"closed_at": "datetime('now')"}
+    extra: dict = {}
     if close_summary:
         extra["close_summary"] = close_summary
-    return await _transition(ticket_id, "done", db, extra_fields=extra)
+    return await _transition(
+        ticket_id, "done", db, extra_fields=extra, now_fields=("closed_at",)
+    )
 
 
 # ---------------------------------------------------------------------------
