@@ -57,3 +57,5 @@ Frontend folders:
 - Keep generated media and marketing assets in `marketing-video-launch/`; do not import those files into runtime app code.
 - Verify frontend changes with `npm run build` from `frontend/`.
 - Verify backend imports with `python -m compileall app` from `backend/`.
+- Run the backend tests with `python -m pytest` from `backend/` (install `requirements-dev.txt` first).
+- Change a ticket's status only through `services/ticket_lifecycle.py`; see [Ticket lifecycle](ticket-lifecycle.md).
