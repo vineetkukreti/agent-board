@@ -171,6 +171,7 @@ agent-board/
 
 - [Full user and operator guide](docs/user-guide.md) — what Agent Board is, how to use every screen, workflows, agent tracking, API, deployment, and troubleshooting.
 - [Architecture guide](docs/architecture.md) — where frontend/backend code belongs, route registration, and contribution rules.
+- [Ticket lifecycle](docs/ticket-lifecycle.md) — ticket states, legal transitions, and what closes a ticket automatically.
 - [Operations guide](docs/operations.md) — local process manager, logs, hooks, watcher, flush daemon, and common local debugging commands.
 - [Contributing guide](CONTRIBUTING.md) — architecture walkthrough and contribution guidelines.
 

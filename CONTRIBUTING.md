@@ -169,7 +169,8 @@ Agent finishes
 
 | File | What it does |
 |------|-------------|
-| `backend/app/routes/tickets.py` | Most complex route — full ticket CRUD + state machine (818 lines) |
+| `backend/app/routes/tickets.py` | Most complex route — ticket CRUD, comments, blockers, bulk operations |
+| `backend/app/services/ticket_lifecycle.py` | Ticket state machine — the only code that changes a ticket's status |
 | `backend/app/routes/tracking.py` | Auto-registration + cost tracking (710 lines) |
 | `backend/src/db/schema.sql` | Single source of truth for the DB schema |
 | `backend/app/middleware/auth.py` | Both auth paths (agent key + admin session) |
@@ -181,19 +182,24 @@ Agent finishes
 
 ## Ticket State Machine
 
-All status transitions are enforced server-side in `routes/tickets.py`:
+All status changes go through `apply_transition` in
+`backend/app/services/ticket_lifecycle.py`. Never write `tickets.status` with
+your own `UPDATE`. States, transitions and side effects are documented in
+[docs/ticket-lifecycle.md](docs/ticket-lifecycle.md).
 
-```
-todo  ──────────────────────►  in_progress  ──►  review  ──►  done
-  ▲                               │   ▲                          (terminal)
-  │                               ▼   │
-  │                           blocked ─┘
-  │
-  └──────────────────────────────────────────────────────────── cancelled
-                                                                  (terminal)
+---
+
+## Running the Tests
+
+```bash
+cd backend
+source venv/bin/activate
+pip install -r requirements-dev.txt
+python -m pytest
 ```
 
-Use the dedicated transition endpoints — do not `PUT` the status field directly.
+Each test runs against its own temporary SQLite database; your local
+`backend/data/` is never touched and no network access is needed.
 
 ---
 

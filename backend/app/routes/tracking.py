@@ -28,6 +28,7 @@ from pydantic import BaseModel
 from app.database import get_db
 from app.middleware.auth import require_auth
 from app.realtime import broadcast
+from app.services.ticket_lifecycle import apply_transition, can_transition
 
 router = APIRouter()
 
@@ -474,10 +475,16 @@ async def end_session(
 
         # Close ticket if session completed
         if body.status == "completed":
-            await db.execute(
-                "UPDATE tickets SET status='done', close_summary=?, closed_at=?, updated_at=? WHERE id=? AND status != 'done'",
-                (body.summary or "Completed by agent", now, now, ticket_id),
+            # Only from states where 'done' is legal: a process exiting does not
+            # finish blocked work or revive a cancelled ticket.
+            cursor = await db.execute(
+                "SELECT id, status, title, project_id FROM tickets WHERE id = ?", (ticket_id,)
             )
+            ticket = await cursor.fetchone()
+            if ticket and can_transition(ticket["status"], "done"):
+                await apply_transition(
+                    db, ticket, "done", close_summary=body.summary or "Completed by agent"
+                )
 
             # Auto-complete sprint if all tickets are done
             cursor = await db.execute("SELECT sprint_id FROM tickets WHERE id = ?", (ticket_id,))
