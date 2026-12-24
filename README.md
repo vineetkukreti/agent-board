@@ -234,7 +234,7 @@ All endpoints under `/api/v1/`. Full docs at `/docs`.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, architecture walkthrough, and contribution guidelines.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, architecture walkthrough, ticket status rules, running the tests, and contribution guidelines.
 
 ---
 

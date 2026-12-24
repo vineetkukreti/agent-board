@@ -31,8 +31,10 @@ agent-board/
 │   │   ├── routes/           # 11 route modules (agents, tickets, sprints, etc.)
 │   │   ├── models/
 │   │   │   └── schemas.py    # Pydantic v2 enums + shared types
+│   │   ├── services/         # Shared logic (ticket status, activity log, webhooks)
 │   │   └── middleware/
 │   │       └── auth.py       # Agent key auth + admin session auth
+│   ├── tests/                # pytest suite
 │   └── src/db/
 │       ├── schema.sql        # 15 tables (auto-runs on startup)
 │       └── seed.sql          # Optional seed data
@@ -181,19 +183,30 @@ Agent finishes
 
 ## Ticket State Machine
 
-All status transitions are enforced server-side in `routes/tickets.py`:
+The rules live in `backend/app/services/ticket_service.py`, the only code that changes a ticket's status after it is created:
 
-```
-todo  ──────────────────────►  in_progress  ──►  review  ──►  done
-  ▲                               │   ▲                          (terminal)
-  │                               ▼   │
-  │                           blocked ─┘
-  │
-  └──────────────────────────────────────────────────────────── cancelled
-                                                                  (terminal)
-```
+| From | Allowed next statuses |
+|------|-----------------------|
+| `todo` | `in_progress`, `cancelled` |
+| `in_progress` | `review`, `done`, `blocked`, `todo`, `cancelled` |
+| `blocked` | `in_progress`, `cancelled` |
+| `review` | `done`, `in_progress`, `cancelled` |
+| `done` | none (terminal) |
+| `cancelled` | none (terminal) |
 
-Use the dedicated transition endpoints — do not `PUT` the status field directly.
+The same rules apply to the lifecycle endpoints (`/start`, `/review`, `/done`, `/block`, `/unblock`), to `PUT /tickets/{id}` and to `POST /tickets/bulk/status`:
+
+| Response | Meaning |
+|----------|---------|
+| `404` | The ticket does not exist. |
+| `409` | Someone else changed the status while the request was running. Reload the ticket and retry. |
+| `422` | The transition is not allowed. |
+
+- **PUT** treats an unchanged status as a no-op, so other fields of a closed ticket stay editable. If the status change is rejected, no other field is saved.
+- **Bulk** is all-or-nothing. The error names every ticket that could not move. Tickets already in the target status are returned in `unchanged` and are not counted in `updated`.
+- **Merged PRs and completed agent sessions** can close a ticket from any open status. They never change a `done` or `cancelled` ticket.
+
+To change a status from new code, call `transition_ticket()` (user or agent request) or `close_ticket_from_event()` (outside event), then commit. Do not write `UPDATE tickets SET status` in a route.
 
 ---
 
@@ -291,6 +304,19 @@ Foreign key cascades: deleting a project cascades to its tickets, sprints, and s
 - Commit messages: imperative mood, present tense (`fix: CORS mismatch`, `feat: add sprint board`)
 - Prefix: `feat:`, `fix:`, `refactor:`, `docs:`, `chore:`
 - One logical change per commit
+
+---
+
+## Running the Tests
+
+```bash
+cd backend
+source venv/bin/activate
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+Each test runs the real app against its own temporary SQLite file, so your `backend/data/agent-board.db` is never touched. Use the `client` fixture for authenticated requests and `board` to set up rows and check the final database state (see `backend/tests/conftest.py`).
 
 ---
 

@@ -78,6 +78,8 @@ Recommended workflow:
 5. Move verified work to `done`.
 6. Use `blocked` when work needs input, credentials, failing dependencies, or product clarification.
 
+Not every move is allowed. For example, a `todo` ticket must be started before it can go to `review`, and `done` and `cancelled` tickets cannot be reopened, so create a new ticket instead. When you move several tickets at once and one of them cannot move, none of them do, and the error message lists the ones to deselect. See the [full list of allowed moves](../CONTRIBUTING.md#ticket-state-machine).
+
 ### Ticket Detail
 
 Ticket detail is where you inspect the evidence behind work.
