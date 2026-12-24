@@ -50,7 +50,29 @@ async def init_db() -> None:
             seed_sql = _SEED_PATH.read_text()
             await db.executescript(seed_sql)
 
+        await _repair_closed_at(db)
         await db.commit()
+
+
+async def _repair_closed_at(db: aiosqlite.Connection) -> None:
+    """Fix tickets whose closed_at holds the text "datetime('now')".
+
+    POST /tickets/{id}/done used to store that SQL expression as a literal
+    string. The activity log has the real time of the change; updated_at is the
+    closest fallback if that entry is gone. Does nothing once rows are clean.
+    """
+    await db.execute(
+        """
+        UPDATE tickets
+        SET closed_at = COALESCE(
+            (SELECT MAX(created_at) FROM activity_log
+             WHERE entity_type = 'ticket' AND entity_id = tickets.id
+               AND event_type = 'ticket.done'),
+            updated_at
+        )
+        WHERE closed_at = 'datetime(''now'')'
+        """
+    )
 
 
 @asynccontextmanager
