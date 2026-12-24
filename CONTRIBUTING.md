@@ -211,6 +211,7 @@ Use the dedicated transition endpoints — do not `PUT` the status field directl
 | `sprints` | Time-boxed sprint containers |
 | `standup_entries` | Daily agent reports |
 | `activity_log` | Append-only audit trail |
+| `webhook_outbox` | Webhook events waiting to be sent, or failed |
 | `agent_sessions` | Claude Code session records (tokens, cost) |
 | `tool_usage_log` | Per-tool call events |
 | `ticket_metrics` | Aggregated cost/usage per ticket |
@@ -237,7 +238,7 @@ Foreign key cascades: deleting a project cascades to its tickets, sprints, and s
    - `Depends(get_current_agent)` for agent-authenticated endpoints
    - `Depends(require_auth)` if either works
 
-4. **Log to activity** — For any mutation that changes entity state, insert a row into `activity_log`.
+4. **Log to activity** — For any mutation that changes entity state, call `log_activity()` before committing. It writes the `activity_log` row and queues the matching [webhooks](docs/webhooks.md) in the same transaction.
 
 5. **Verify in Swagger** — http://localhost:8001/docs auto-generates from your docstrings.
 
@@ -359,6 +360,19 @@ API key resolution order:
 1. Explicit `api_key=` argument
 2. `AGENT_BOARD_API_KEY` environment variable
 3. Entry in `tools/agent_keys.json` keyed by agent name
+
+---
+
+## Running the Tests
+
+```bash
+cd backend
+source venv/bin/activate
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+Each test gets its own temporary SQLite file, so your local database is never touched and no server needs to be running. The `board` fixture in `backend/tests/conftest.py` seeds rows directly and reads them back, so tests can check what was actually stored as well as the HTTP response.
 
 ---
 

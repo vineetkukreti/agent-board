@@ -26,6 +26,7 @@ It integrates directly with **Claude Code** — agents auto-register, tickets ge
 - **Activity Feed** — Append-only audit log of every event across the system
 - **Auto-Tracking** — Claude Code hooks auto-create tickets when agents are spawned, and log every tool call in the background
 - **GitHub Webhooks** — Push events and PRs auto-link to tickets via commit messages
+- **Outgoing Webhooks** — Signed notifications to your own services when tickets, sprints, agents or sessions change, with automatic retries ([docs](docs/webhooks.md))
 - **REST API** — Every feature is accessible via API; works with any agent framework
 
 ---
@@ -229,6 +230,7 @@ All endpoints under `/api/v1/`. Full docs at `/docs`.
 | Tracking | Auto-register + session/token/cost tracking |
 | Activity | Append-only audit log |
 | Webhooks | GitHub push + pull_request |
+| Hooks | Outgoing webhooks: CRUD + test + delivery history + retry |
 
 ---
 
