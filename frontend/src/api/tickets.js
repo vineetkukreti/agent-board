@@ -35,8 +35,8 @@ export async function blockTicket(id, blockData) {
   return data
 }
 
-export async function unblockTicket(id, blockerId) {
-  const { data } = await axiosInstance.post(`/tickets/${id}/unblock/${blockerId}`)
+export async function unblockTicket(id) {
+  const { data } = await axiosInstance.post(`/tickets/${id}/unblock`)
   return data
 }
 
@@ -71,7 +71,7 @@ export async function addBlocker(id, blockerData) {
 }
 
 export async function resolveBlocker(ticketId, blockerId) {
-  const { data } = await axiosInstance.post(`/tickets/${ticketId}/blockers/${blockerId}/resolve`)
+  const { data } = await axiosInstance.put(`/tickets/${ticketId}/blockers/${blockerId}/resolve`)
   return data
 }
 

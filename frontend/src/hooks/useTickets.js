@@ -93,7 +93,7 @@ export function useBlockTicket() {
 export function useUnblockTicket() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ id, blockerId }) => unblockTicket(id, blockerId),
+    mutationFn: ({ id }) => unblockTicket(id),
     onSuccess: (_, { id }) => {
       queryClient.invalidateQueries({ queryKey: ['tickets', id] })
     },

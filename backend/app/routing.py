@@ -52,6 +52,27 @@ API_ROUTES = (
 )
 
 
+class TrailingSlashMiddleware:
+    """Accept API paths with or without a trailing slash.
+
+    Routes end in a slash only at a router's root (/api/v1/tickets/), but clients
+    send both forms. The path is rewritten in place because a redirect would make
+    some clients drop the Authorization header.
+    """
+
+    _roots = frozenset(route.prefix for route in API_ROUTES)
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http" and scope["path"].startswith("/api/"):
+            path = scope["path"].rstrip("/")
+            scope = {**scope, "path": f"{path}/" if path in self._roots else path}
+        await self.app(scope, receive, send)
+
+
 def register_api_routes(app: FastAPI) -> None:
+    app.add_middleware(TrailingSlashMiddleware)
     for route in API_ROUTES:
         app.include_router(route.router, prefix=route.prefix, tags=[route.tag])
