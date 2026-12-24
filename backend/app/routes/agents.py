@@ -209,6 +209,7 @@ async def agent_leaderboard(
                COUNT(DISTINCT s.ticket_id) as tickets_worked
         FROM agents a
         JOIN agent_sessions s ON s.agent_id = a.id AND s.total_cost_usd > 0
+             AND s.unpriced_tokens = 0  -- a partly priced session would look cheap
         GROUP BY a.id
         HAVING tickets_worked > 0
         ORDER BY avg_cost ASC
@@ -272,10 +273,12 @@ async def agent_performance(
     # Avg cost from agent_sessions
     cursor = await db.execute(
         """
-        SELECT COALESCE(ROUND(AVG(total_cost_usd), 4), 0) as avg_cost,
-               COALESCE(ROUND(SUM(total_cost_usd), 4), 0) as total_cost
+        SELECT COALESCE(ROUND(AVG(CASE WHEN total_cost_usd > 0 AND unpriced_tokens = 0
+                                       THEN total_cost_usd END), 4), 0) as avg_cost,
+               COALESCE(ROUND(SUM(total_cost_usd), 4), 0) as total_cost,
+               COALESCE(SUM(unpriced_tokens), 0) as unpriced_tokens
         FROM agent_sessions
-        WHERE agent_id = ? AND total_cost_usd > 0
+        WHERE agent_id = ?
         """,
         (agent_id,),
     )
@@ -332,6 +335,7 @@ async def agent_performance(
         "completion_rate": completion_rate,
         "avg_cost": avg_cost,
         "total_cost": total_cost,
+        "unpriced_tokens": cost_row["unpriced_tokens"],
         "avg_duration_seconds": avg_duration,
         "error_rate": error_rate,
         "tool_breakdown": tool_breakdown,

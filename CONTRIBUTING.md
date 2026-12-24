@@ -171,6 +171,8 @@ Agent finishes
 |------|-------------|
 | `backend/app/routes/tickets.py` | Most complex route — full ticket CRUD + state machine (818 lines) |
 | `backend/app/routes/tracking.py` | Auto-registration + cost tracking (710 lines) |
+| `backend/app/services/pricing.py` | Token counts to USD, using `backend/config/pricing.json` |
+| `hooks/transcript_usage.py` | Reads a subagent's token usage from its transcript |
 | `backend/src/db/schema.sql` | Single source of truth for the DB schema |
 | `backend/app/middleware/auth.py` | Both auth paths (agent key + admin session) |
 | `frontend/src/App.jsx` | All routes and the auth guard |
@@ -359,6 +361,19 @@ API key resolution order:
 1. Explicit `api_key=` argument
 2. `AGENT_BOARD_API_KEY` environment variable
 3. Entry in `tools/agent_keys.json` keyed by agent name
+
+---
+
+## Running the Tests
+
+```bash
+cd backend
+source venv/bin/activate
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+Each test gets its own temporary SQLite file, so your local database is never touched and no server needs to be running. The `board` fixture in `backend/tests/conftest.py` seeds rows directly and reads them back, so tests can check what was actually stored as well as the HTTP response.
 
 ---
 

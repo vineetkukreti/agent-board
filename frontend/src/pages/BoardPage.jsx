@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import { Plus, ChevronDown, ChevronRight, X, AlertTriangle, User, GripVertical, Pencil, Trash2, Save, Check, GitPullRequest, ExternalLink, Clock, FolderOpen, Bot, Terminal, Zap, DollarSign, Layers, FileCode, BarChart3, GitBranch, ListOrdered } from 'lucide-react'
 import SimpleMarkdown from '../components/ui/SimpleMarkdown'
 import { useTicketMetrics, useTicketChanges, useTicketTrace } from '../hooks/useTracking'
+import { formatCost } from '../utils/cost'
 import clsx from 'clsx'
 import toast from 'react-hot-toast'
 import {
@@ -656,7 +657,7 @@ function PerformanceTab({ ticketId }) {
   }
 
   const totalTokens = (metrics?.input_tokens || 0) + (metrics?.output_tokens || 0) + (metrics?.cache_read_tokens || 0)
-  const cost = metrics?.total_cost_usd || 0
+  const unpricedTokens = metrics?.unpriced_tokens || 0
   const sessions = metrics?.session_count || 0
   const errors = metrics?.error_count || 0
   const linesAdded = metrics?.lines_added || 0
@@ -676,7 +677,8 @@ function PerformanceTab({ ticketId }) {
         <MetricCard
           icon={<DollarSign size={16} />}
           label="Cost"
-          value={`$${cost.toFixed(4)}`}
+          value={formatCost(metrics?.total_cost_usd, unpricedTokens)}
+          subValue={unpricedTokens > 0 ? `${unpricedTokens.toLocaleString()} tokens have no known price` : null}
           color="#10b981"
         />
         <MetricCard

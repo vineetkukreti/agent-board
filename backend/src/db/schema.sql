@@ -239,6 +239,9 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
     cache_write_tokens INTEGER NOT NULL DEFAULT 0,
     total_cost_usd     REAL    NOT NULL DEFAULT 0.0,
+    unpriced_tokens    INTEGER NOT NULL DEFAULT 0,  -- tokens total_cost_usd leaves out
+    cost_breakdown     TEXT,                        -- JSON: tokens, rates and cost per model
+    model              TEXT,
     summary            TEXT,
     metadata           TEXT    DEFAULT '{}',
     started_at         TEXT    NOT NULL DEFAULT (datetime('now')),
@@ -287,6 +290,7 @@ CREATE TABLE IF NOT EXISTS ticket_metrics (
     cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
     cache_write_tokens INTEGER NOT NULL DEFAULT 0,
     total_cost_usd     REAL    NOT NULL DEFAULT 0.0,
+    unpriced_tokens    INTEGER NOT NULL DEFAULT 0,
     duration_seconds   INTEGER NOT NULL DEFAULT 0,
     files_modified     TEXT    DEFAULT '[]',
     tools_used         TEXT    DEFAULT '{}',
