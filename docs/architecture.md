@@ -10,6 +10,7 @@ The backend app entry point is `backend/app/main.py`. It should stay small and o
 - database startup through the FastAPI lifespan hook
 - CORS and global exception handling
 - health check
+- starting and stopping the outgoing webhook worker
 - Socket.IO mounting
 
 API router registration lives in `backend/app/routing.py`. Add a new backend resource by creating a router module under `backend/app/routes/`, then adding one `RouteConfig` entry in `routing.py`.

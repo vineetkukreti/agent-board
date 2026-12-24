@@ -334,6 +334,7 @@ CREATE TABLE IF NOT EXISTS webhooks (
 CREATE TABLE IF NOT EXISTS webhook_deliveries (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     webhook_id    INTEGER NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE,
+    event_id      TEXT,
     event         TEXT    NOT NULL,
     payload       TEXT    NOT NULL,
     status_code   INTEGER,
@@ -342,3 +343,21 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
     attempt       INTEGER NOT NULL DEFAULT 1,
     created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
 );
+
+-- Events waiting to be sent. Written in the same transaction as the change they
+-- describe; deleted once delivered, kept as 'failed' when retries run out.
+CREATE TABLE IF NOT EXISTS webhook_outbox (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    webhook_id      INTEGER NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE,
+    event_id        TEXT    NOT NULL,
+    event           TEXT    NOT NULL,
+    body            TEXT    NOT NULL,
+    status          TEXT    NOT NULL DEFAULT 'pending'
+                            CHECK(status IN ('pending','failed')),
+    attempt         INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT    NOT NULL DEFAULT (datetime('now')),
+    created_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_outbox_due ON webhook_outbox(status, next_attempt_at);
+CREATE INDEX IF NOT EXISTS idx_outbox_webhook ON webhook_outbox(webhook_id);

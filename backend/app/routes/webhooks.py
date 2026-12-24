@@ -5,28 +5,39 @@ Webhook management API — CRUD for webhook subscriptions + delivery history.
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Annotated, Optional
 
 import aiosqlite
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import AfterValidator, BaseModel
 
 from app.database import get_db
 from app.middleware.auth import require_auth
+from app.services.webhook_service import build_body, is_http_url, post
 
 router = APIRouter()
 
 
+def _check_url(url: str) -> str:
+    if not is_http_url(url):
+        raise ValueError("url must be an http or https URL")
+    return url
+
+
+WebhookUrl = Annotated[str, AfterValidator(_check_url)]
+
+
 class WebhookCreate(BaseModel):
-    url: str
+    url: WebhookUrl
     secret: Optional[str] = None
     events: list[str] = ["*"]
     description: Optional[str] = None
 
 
 class WebhookUpdate(BaseModel):
-    url: Optional[str] = None
+    url: Optional[WebhookUrl] = None
     secret: Optional[str] = None
     events: Optional[list[str]] = None
     is_active: Optional[bool] = None
@@ -119,13 +130,40 @@ async def list_deliveries(
     _current=Depends(require_auth),
 ):
     cursor = await db.execute(
-        """SELECT id, event, status_code, success, attempt, created_at
+        """SELECT id, event_id, event, status_code, response_body, success, attempt, created_at
            FROM webhook_deliveries WHERE webhook_id = ?
-           ORDER BY created_at DESC LIMIT ?""",
+           ORDER BY id DESC LIMIT ?""",
         (webhook_id, limit),
     )
     rows = await cursor.fetchall()
-    return {"data": [dict(r) for r in rows]}
+
+    cursor = await db.execute(
+        "SELECT status, COUNT(*) AS n FROM webhook_outbox WHERE webhook_id = ? GROUP BY status",
+        (webhook_id,),
+    )
+    queue = {"pending": 0, "failed": 0}
+    queue.update({r["status"]: r["n"] for r in await cursor.fetchall()})
+    return {"data": [dict(r) for r in rows], "queue": queue}
+
+
+@router.post("/{webhook_id}/retry")
+async def retry_failed(
+    webhook_id: int,
+    db: aiosqlite.Connection = Depends(get_db),
+    _current=Depends(require_auth),
+):
+    """Requeue every event that ran out of attempts, with a fresh set of attempts."""
+    cursor = await db.execute("SELECT id FROM webhooks WHERE id = ?", (webhook_id,))
+    if await cursor.fetchone() is None:
+        raise HTTPException(status_code=404, detail="Webhook not found")
+
+    cursor = await db.execute(
+        "UPDATE webhook_outbox SET status = 'pending', attempt = 0, next_attempt_at = datetime('now') "
+        "WHERE webhook_id = ? AND status = 'failed'",
+        (webhook_id,),
+    )
+    await db.commit()
+    return {"requeued": cursor.rowcount}
 
 
 @router.post("/test", status_code=status.HTTP_200_OK)
@@ -134,25 +172,12 @@ async def test_webhook(
     _current=Depends(require_auth),
 ):
     """Send a test event to a webhook URL without saving it."""
-    import urllib.request
-    import urllib.error
-
-    test_payload = json.dumps({
-        "event": "test",
-        "payload": {"message": "This is a test webhook from Agent Board"},
-        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
-    })
-
-    try:
-        req = urllib.request.Request(
-            body.url,
-            data=test_payload.encode(),
-            headers={"Content-Type": "application/json", "X-AgentBoard-Event": "test"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            return {"success": True, "status_code": resp.status}
-    except urllib.error.HTTPError as e:
-        return {"success": False, "status_code": e.code, "error": e.read().decode()[:200]}
-    except Exception as e:
-        return {"success": False, "status_code": 0, "error": str(e)[:200]}
+    event_id = str(uuid.uuid4())
+    payload = {"message": "This is a test webhook from Agent Board"}
+    result = await post(
+        body.url, body.secret, event_id, "test", build_body(event_id, "test", payload)
+    )
+    response = {"success": result.success, "status_code": result.status_code}
+    if not result.success:
+        response["error"] = result.body[:200]
+    return response

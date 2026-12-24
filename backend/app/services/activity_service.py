@@ -2,12 +2,15 @@
 Agent Board — Activity logging service.
 
 All mutations in the system should call log_activity so we maintain a
-full append-only audit trail in the activity_log table.
+full append-only audit trail in the activity_log table. Each logged event is
+also queued for the outgoing webhooks subscribed to it.
 """
 
 from __future__ import annotations
 
 import aiosqlite
+
+from app.services.webhook_service import enqueue_event
 
 
 async def log_activity(
@@ -21,7 +24,7 @@ async def log_activity(
     new_value: str | None,
     summary: str,
 ) -> None:
-    """Insert one row into activity_log.
+    """Insert one row into activity_log and queue the matching webhooks.
 
     This is intentionally fire-and-forget from the caller's perspective —
     it does NOT commit; callers should commit their own transaction so the
@@ -57,4 +60,17 @@ async def log_activity(
             new_value,
             summary,
         ),
+    )
+    await enqueue_event(
+        db,
+        event_type,
+        {
+            "entity_type": entity_type,
+            "entity_id": entity_id,
+            "agent_id": agent_id,
+            "project_id": project_id,
+            "old_value": old_value,
+            "new_value": new_value,
+            "summary": summary,
+        },
     )

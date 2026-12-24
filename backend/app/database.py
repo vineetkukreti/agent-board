@@ -43,6 +43,11 @@ async def init_db() -> None:
         else:
             raise FileNotFoundError(f"Schema file not found: {_SCHEMA_PATH}")
 
+        # CREATE TABLE IF NOT EXISTS does not add columns to an existing table.
+        cursor = await db.execute("PRAGMA table_info(webhook_deliveries);")
+        if "event_id" not in {row[1] for row in await cursor.fetchall()}:
+            await db.execute("ALTER TABLE webhook_deliveries ADD COLUMN event_id TEXT;")
+
         # Seed only when agent_types table is empty
         cursor = await db.execute("SELECT COUNT(*) FROM agent_types;")
         row = await cursor.fetchone()

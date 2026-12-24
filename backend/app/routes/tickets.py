@@ -750,11 +750,28 @@ async def bulk_assign(
         raise HTTPException(status_code=404, detail="Assignee agent not found")
 
     placeholders = ",".join("?" * len(body.ticket_ids))
+    cursor = await db.execute(
+        f"SELECT id, project_id, assignee_id FROM tickets WHERE id IN ({placeholders})",
+        body.ticket_ids,
+    )
+    changed = [t for t in await cursor.fetchall() if t["assignee_id"] != body.assignee_id]
     await db.execute(
         f"UPDATE tickets SET assignee_id = ?, updated_at = datetime('now') "
         f"WHERE id IN ({placeholders})",
         [body.assignee_id, *body.ticket_ids],
     )
+    for ticket in changed:
+        await log_activity(
+            db,
+            event_type="ticket.updated",
+            entity_type="ticket",
+            entity_id=ticket["id"],
+            agent_id=None,
+            project_id=ticket["project_id"],
+            old_value=None,
+            new_value=str({"assignee_id": body.assignee_id}),
+            summary=f"Ticket #{ticket['id']} assigned to agent #{body.assignee_id}",
+        )
     await db.commit()
 
     return {"updated": len(body.ticket_ids), "assignee_id": body.assignee_id}
@@ -774,11 +791,28 @@ async def bulk_status(
         raise HTTPException(status_code=422, detail=f"status must be one of {valid}")
 
     placeholders = ",".join("?" * len(body.ticket_ids))
+    cursor = await db.execute(
+        f"SELECT id, title, project_id, status FROM tickets WHERE id IN ({placeholders})",
+        body.ticket_ids,
+    )
+    changed = [t for t in await cursor.fetchall() if t["status"] != body.status]
     await db.execute(
         f"UPDATE tickets SET status = ?, updated_at = datetime('now') "
         f"WHERE id IN ({placeholders})",
         [body.status, *body.ticket_ids],
     )
+    for ticket in changed:
+        await log_activity(
+            db,
+            event_type=f"ticket.{body.status}",
+            entity_type="ticket",
+            entity_id=ticket["id"],
+            agent_id=None,
+            project_id=ticket["project_id"],
+            old_value=ticket["status"],
+            new_value=body.status,
+            summary=f"Ticket #{ticket['id']} '{ticket['title']}' moved to {body.status}",
+        )
     await db.commit()
 
     return {"updated": len(body.ticket_ids), "status": body.status}

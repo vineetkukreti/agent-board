@@ -465,7 +465,7 @@ Main route groups:
 | `/activity` | Audit log. |
 | `/tracking` | Session and tool tracking. |
 | `/webhooks` | GitHub webhook intake. |
-| `/hooks` | Additional hook endpoints. |
+| `/hooks` | Outgoing webhooks to your own services. See [webhooks.md](webhooks.md). |
 
 Interactive API documentation:
 
