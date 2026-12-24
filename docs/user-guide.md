@@ -473,6 +473,39 @@ Interactive API documentation:
 http://localhost:8001/docs
 ```
 
+### Session Cost
+
+When a subagent finishes, `hooks/track_tools.sh` reads that subagent's own transcript and sends one usage entry per API request to `POST /tracking/sessions/{session_id}/end`. The backend prices each entry with `backend/config/pricing.json`:
+
+```json
+{
+  "status": "completed",
+  "requests": [
+    {"model": "claude-opus-5-6", "input_tokens": 1200, "output_tokens": 300,
+     "cache_read_tokens": 5000, "cache_write_tokens": 800, "cache_write_1h_tokens": 0}
+  ]
+}
+```
+
+A caller that only knows session totals can send `model`, `input_tokens`, `output_tokens`, `cache_read_tokens` and `cache_write_tokens` instead. If `model` is missing, the model given to `/tracking/auto-register` is used, then the agent's own.
+
+**Unpriced usage.** A model that isn't in the price list is never charged at another model's rate. Its tokens are counted in `unpriced_tokens`, and the UI shows `Unpriced`, or `$1.2000+` when only part of the usage has a price. `cost_usd` is `null` when nothing could be priced. These are always unpriced:
+
+- Aliases such as `sonnet`, which don't say which version ran.
+- Bedrock and Vertex model IDs, because those platforms set their own prices.
+- Fast mode requests.
+- Session totals for Claude Haiku 5.5 above 100,000 prompt tokens, because its price depends on the size of each request.
+
+**Updating prices.** Edit `backend/config/pricing.json`, set `as_of` to today's date and restart the backend. Each session keeps the rates it was charged at in `agent_sessions.cost_breakdown`, so a price change doesn't alter past sessions.
+
+**Limits.**
+
+- Costs are estimates at list price. They leave out discounts, US-only inference and per-search web search fees.
+- Background agents record no usage, because the hook only sees them start.
+- Agents running in parallel share one session ID, so their cost can land on the wrong ticket.
+- Sessions recorded before this version have no `cost_breakdown`, and their cost is not recalculated.
+- `hooks/setup_hooks.py` installs only `track_agent.sh`, which doesn't record usage. For costs, add `bash <repo>/hooks/track_tools.sh` to `~/.claude/settings.json` for `PreToolUse` and `PostToolUse` with the matcher `Agent`.
+
 ## Realtime Updates
 
 The backend mounts Socket.IO alongside FastAPI. The frontend uses `useSocket()` at the app root to listen for server events and invalidate React Query caches.
