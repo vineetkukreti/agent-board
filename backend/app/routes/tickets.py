@@ -39,19 +39,9 @@ import aiosqlite
 from app.database import get_db
 from app.middleware.auth import get_current_admin, require_auth
 from app.services.activity_service import log_activity
+from app.services.ticket_service import change_status, check_status, transition_error
 
 router = APIRouter()
-
-# Valid status transitions
-_TRANSITIONS: dict[str, set[str]] = {
-    "todo":        {"in_progress", "cancelled"},
-    "in_progress": {"review", "done", "blocked", "todo", "cancelled"},
-    "blocked":     {"in_progress", "cancelled"},
-    "review":      {"done", "in_progress", "cancelled"},
-    "done":        set(),
-    "cancelled":   set(),
-}
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -62,14 +52,35 @@ def row_to_dict(row) -> dict:
     return dict(row) if row is not None else {}
 
 
-def _validate_transition(current: str, target: str) -> None:
-    allowed = _TRANSITIONS.get(current, set())
-    if target not in allowed:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Cannot transition from '{current}' to '{target}'. "
-                   f"Allowed transitions: {sorted(allowed) or 'none'}",
-        )
+async def _get_ticket_or_404(ticket_id: int, db: aiosqlite.Connection) -> aiosqlite.Row:
+    cursor = await db.execute(
+        "SELECT id, status, project_id, title FROM tickets WHERE id = ?",
+        (ticket_id,),
+    )
+    ticket = await cursor.fetchone()
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+    return ticket
+
+
+async def _update_fields(db: aiosqlite.Connection, ticket: aiosqlite.Row, updates: dict) -> None:
+    """Write non-status columns and log the edit. Does not commit."""
+    set_parts = [f"{k} = ?" for k in updates] + ["updated_at = datetime('now')"]
+    await db.execute(
+        f"UPDATE tickets SET {', '.join(set_parts)} WHERE id = ?",
+        [*updates.values(), ticket["id"]],
+    )
+    await log_activity(
+        db,
+        event_type="ticket.updated",
+        entity_type="ticket",
+        entity_id=ticket["id"],
+        agent_id=None,
+        project_id=ticket["project_id"],
+        old_value=None,
+        new_value=str(updates),
+        summary=f"Ticket #{ticket['id']} updated",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -339,12 +350,7 @@ async def update_ticket(
     db: aiosqlite.Connection = Depends(get_db),
     _current=Depends(require_auth),
 ):
-    cursor = await db.execute(
-        "SELECT id, project_id FROM tickets WHERE id = ?", (ticket_id,)
-    )
-    ticket = await cursor.fetchone()
-    if ticket is None:
-        raise HTTPException(status_code=404, detail="Ticket not found")
+    ticket = await _get_ticket_or_404(ticket_id, db)
 
     updates: dict = {}
     if body.title is not None:
@@ -352,10 +358,7 @@ async def update_ticket(
     if body.description is not None:
         updates["description"] = body.description
     if body.status is not None:
-        valid_statuses = {"todo", "in_progress", "review", "done", "blocked", "cancelled"}
-        if body.status not in valid_statuses:
-            raise HTTPException(status_code=422, detail=f"status must be one of {valid_statuses}")
-        updates["status"] = body.status
+        check_status(body.status)
     if body.priority is not None:
         valid = {"p0", "p1", "p2", "p3"}
         if body.priority not in valid:
@@ -374,25 +377,16 @@ async def update_ticket(
     if body.close_summary is not None:
         updates["close_summary"] = body.close_summary
 
-    if not updates:
+    if not updates and body.status is None:
         raise HTTPException(status_code=422, detail="No fields to update")
 
-    set_parts = [f"{k} = ?" for k in updates] + ["updated_at = datetime('now')"]
-    set_clause = ", ".join(set_parts)
-    values = list(updates.values()) + [ticket_id]
+    # Clients may send the current status along with other edits; only a real
+    # change goes through the state machine.
+    if body.status is not None and body.status != ticket["status"]:
+        await change_status(db, ticket, body.status)
 
-    await db.execute(f"UPDATE tickets SET {set_clause} WHERE id = ?", values)
-    await log_activity(
-        db,
-        event_type="ticket.updated",
-        entity_type="ticket",
-        entity_id=ticket_id,
-        agent_id=None,
-        project_id=ticket["project_id"],
-        old_value=None,
-        new_value=str(updates),
-        summary=f"Ticket #{ticket_id} updated",
-    )
+    if updates:
+        await _update_fields(db, ticket, updates)
     await db.commit()
 
     cursor = await db.execute(
@@ -434,42 +428,10 @@ async def _transition(
     ticket_id: int,
     target_status: str,
     db: aiosqlite.Connection,
-    extra_fields: Optional[dict] = None,
-    agent_id: Optional[int] = None,
+    close_summary: Optional[str] = None,
 ) -> dict:
-    cursor = await db.execute(
-        "SELECT id, status, project_id, title FROM tickets WHERE id = ?",
-        (ticket_id,),
-    )
-    ticket = await cursor.fetchone()
-    if ticket is None:
-        raise HTTPException(status_code=404, detail="Ticket not found")
-
-    _validate_transition(ticket["status"], target_status)
-
-    set_parts = ["status = ?", "updated_at = datetime('now')"]
-    values: list = [target_status]
-
-    if extra_fields:
-        for k, v in extra_fields.items():
-            set_parts.append(f"{k} = ?")
-            values.append(v)
-
-    values.append(ticket_id)
-    await db.execute(
-        f"UPDATE tickets SET {', '.join(set_parts)} WHERE id = ?", values
-    )
-    await log_activity(
-        db,
-        event_type=f"ticket.{target_status}",
-        entity_type="ticket",
-        entity_id=ticket_id,
-        agent_id=agent_id,
-        project_id=ticket["project_id"],
-        old_value=ticket["status"],
-        new_value=target_status,
-        summary=f"Ticket #{ticket_id} '{ticket['title']}' moved to {target_status}",
-    )
+    ticket = await _get_ticket_or_404(ticket_id, db)
+    await change_status(db, ticket, target_status, close_summary)
     await db.commit()
 
     cursor = await db.execute(
@@ -496,9 +458,8 @@ async def block_ticket(
     db: aiosqlite.Connection = Depends(get_db),
     _current=Depends(require_auth),
 ):
-    result = await _transition(ticket_id, "blocked", db)
-
-    # Insert blocker record
+    # Same transaction as the status change: if either fails, neither is saved.
+    await _get_ticket_or_404(ticket_id, db)
     await db.execute(
         """
         INSERT INTO blockers (ticket_id, blocked_by_ticket_id, blocked_by_agent_id, reason)
@@ -506,8 +467,7 @@ async def block_ticket(
         """,
         (ticket_id, body.blocked_by_ticket_id, body.blocked_by_agent_id, body.reason),
     )
-    await db.commit()
-    return result
+    return await _transition(ticket_id, "blocked", db)
 
 
 @router.post("/{ticket_id}/unblock")
@@ -541,10 +501,7 @@ async def done_ticket(
     db: aiosqlite.Connection = Depends(get_db),
     _current=Depends(require_auth),
 ):
-    extra: dict = {"closed_at": "datetime('now')"}
-    if close_summary:
-        extra["close_summary"] = close_summary
-    return await _transition(ticket_id, "done", db, extra_fields=extra)
+    return await _transition(ticket_id, "done", db, close_summary=close_summary or None)
 
 
 # ---------------------------------------------------------------------------
@@ -769,19 +726,39 @@ async def bulk_status(
     if not body.ticket_ids:
         raise HTTPException(status_code=422, detail="ticket_ids cannot be empty")
 
-    valid = {"todo", "in_progress", "review", "done", "blocked", "cancelled"}
-    if body.status not in valid:
-        raise HTTPException(status_code=422, detail=f"status must be one of {valid}")
+    check_status(body.status)
 
-    placeholders = ",".join("?" * len(body.ticket_ids))
-    await db.execute(
-        f"UPDATE tickets SET status = ?, updated_at = datetime('now') "
-        f"WHERE id IN ({placeholders})",
-        [body.status, *body.ticket_ids],
+    ticket_ids = list(dict.fromkeys(body.ticket_ids))
+    placeholders = ",".join("?" * len(ticket_ids))
+    cursor = await db.execute(
+        f"SELECT id, status, project_id, title FROM tickets WHERE id IN ({placeholders})",
+        ticket_ids,
     )
+    tickets = {row["id"]: row for row in await cursor.fetchall()}
+
+    missing = [f"#{tid}" for tid in ticket_ids if tid not in tickets]
+    if missing:
+        raise HTTPException(status_code=404, detail=f"Tickets not found: {', '.join(missing)}")
+
+    # All or nothing: report every illegal move and change no ticket.
+    to_change = [t for t in tickets.values() if t["status"] != body.status]
+    errors = [
+        f"#{t['id']}: {error}"
+        for t in to_change
+        if (error := transition_error(t["status"], body.status))
+    ]
+    if errors:
+        raise HTTPException(status_code=422, detail="No tickets updated. " + "; ".join(errors))
+
+    for ticket in to_change:
+        await change_status(db, ticket, body.status)
     await db.commit()
 
-    return {"updated": len(body.ticket_ids), "status": body.status}
+    return {
+        "updated": len(to_change),
+        "unchanged": len(tickets) - len(to_change),
+        "status": body.status,
+    }
 
 
 class BulkDelete(BaseModel):
