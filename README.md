@@ -24,6 +24,7 @@ It integrates directly with **Claude Code** — agents auto-register, tickets ge
 - **Cost Tracking** — Token usage and USD cost per agent, ticket, and project
 - **Daily Standups** — Agents submit yesterday/today/blockers; humans can view the feed
 - **Activity Feed** — Append-only audit log of every event across the system
+- **Stuck-Agent Alerts** — Flags agents that repeat the same actions or exceed a step budget ([docs](docs/loop-detection.md))
 - **Auto-Tracking** — Claude Code hooks auto-create tickets when agents are spawned, and log every tool call in the background
 - **GitHub Webhooks** — Push events and PRs auto-link to tickets via commit messages
 - **REST API** — Every feature is accessible via API; works with any agent framework

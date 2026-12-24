@@ -12,7 +12,7 @@
 set -uo pipefail
 
 LOG="/tmp/agent-board-hooks.log"
-BUFFER="/tmp/agent-board-tool-buffer.jsonl"
+BUFFER="${AGENT_BOARD_TOOL_BUFFER:-/tmp/agent-board-tool-buffer.jsonl}"
 API="http://localhost:8001/api/v1"
 KEYS_FILE="/home/vineet/Desktop/projects/agent-board/tools/agent_keys.json"
 SESSION_STORE="/tmp/agent-board-session-store.json"
@@ -27,7 +27,7 @@ INPUT=$(cat 2>/dev/null || true)
 
 # Parse with python3 — fast, single pass
 RESULT=$(python3 -c "
-import json, sys, os, time
+import hashlib, json, sys, os, time
 
 raw = sys.stdin.read()
 try:
@@ -42,7 +42,7 @@ tinput  = data.get('tool_input', {})
 tresult = data.get('tool_response', {})
 cwd     = data.get('cwd', '')
 tuid    = data.get('tool_use_id', '')
-sid     = os.environ.get('CLAUDE_CODE_SESSION_ID', tuid[:16] if tuid else str(int(time.time())))
+sid     = data.get('session_id') or os.environ.get('CLAUDE_CODE_SESSION_ID') or (tuid[:16] if tuid else str(int(time.time())))
 
 # Extract agent info for Agent tool
 agent_name = ''
@@ -77,10 +77,22 @@ elif isinstance(tresult, str) and 'error' in tresult.lower()[:50]:
     is_error = True
     error_msg = tresult[:200]
 
+# Failed calls arrive as their own event, with the error at the top level
+if hook == 'PostToolUseFailure':
+    is_error = True
+    error_msg = str(data.get('error') or '')[:200]
+
+# Fingerprint of the full input, so repeated actions can be recognised without
+# storing the input. Claude words 'description' differently on every retry.
+input_hash = ''
+if isinstance(tinput, dict) and tinput:
+    action = {k: v for k, v in tinput.items() if k != 'description'}
+    input_hash = hashlib.sha256(json.dumps(action, sort_keys=True).encode()).hexdigest()[:16]
+
 # Lines changed for Edit/Write
 lines_added = 0
 lines_removed = 0
-if tool == 'Edit':
+if tool == 'Edit' and not is_error:
     new = tinput.get('new_string', '')
     old = tinput.get('old_string', '')
     lines_added = len(new.splitlines()) if new else 0
@@ -95,6 +107,8 @@ out = {
     'cwd': cwd,
     'session_id': sid,
     'tool_use_id': tuid,
+    'input_hash': input_hash,
+    'agent_id': data.get('agent_id') or '',
     'file_path': file_path,
     'command': command,
     'is_error': is_error,
@@ -277,6 +291,9 @@ except: pass
     fi
     exit 0
 fi
+
+# SubagentStop carries no tool name: it is not a tool call, so don't log it as one
+[[ -z "$TOOL" ]] && exit 0
 
 # ── Auto-detect SPRINT_*.md file writes ──────────────────────────────────────
 

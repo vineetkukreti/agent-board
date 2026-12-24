@@ -28,6 +28,23 @@ def _resolved_db_path() -> Path:
     return p
 
 
+async def _add_tool_usage_columns(db: aiosqlite.Connection) -> None:
+    """Bring a tool_usage_log table from an older version up to date.
+
+    CREATE TABLE IF NOT EXISTS leaves existing tables alone. The index is made
+    here, not in schema.sql, because there it would run before the column exists.
+    """
+    cursor = await db.execute("PRAGMA table_info(tool_usage_log);")
+    existing = {row[1] for row in await cursor.fetchall()}
+    for column in ("input_hash", "tool_use_id", "source_agent_id"):
+        if column not in existing:
+            await db.execute(f"ALTER TABLE tool_usage_log ADD COLUMN {column} TEXT;")
+    await db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_tool_usage_call "
+        "ON tool_usage_log(tool_use_id) WHERE tool_use_id IS NOT NULL;"
+    )
+
+
 async def init_db() -> None:
     db_path = _resolved_db_path()
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -40,6 +57,7 @@ async def init_db() -> None:
         if _SCHEMA_PATH.exists():
             schema_sql = _SCHEMA_PATH.read_text()
             await db.executescript(schema_sql)
+            await _add_tool_usage_columns(db)
         else:
             raise FileNotFoundError(f"Schema file not found: {_SCHEMA_PATH}")
 

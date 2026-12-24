@@ -270,12 +270,35 @@ CREATE TABLE IF NOT EXISTS tool_usage_log (
     input_tokens    INTEGER DEFAULT 0,
     output_tokens   INTEGER DEFAULT 0,
     metadata        TEXT    DEFAULT '{}',
-    created_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+    created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+    input_hash      TEXT,   -- hash of the full tool input, to compare actions
+    tool_use_id     TEXT,   -- unique per call; a re-sent batch is not logged twice
+    source_agent_id TEXT    -- Claude Code agent_id; NULL for the main thread
 );
 
 CREATE INDEX IF NOT EXISTS idx_tool_usage_session  ON tool_usage_log(session_id);
 CREATE INDEX IF NOT EXISTS idx_tool_usage_ticket   ON tool_usage_log(ticket_id);
 CREATE INDEX IF NOT EXISTS idx_tool_usage_tool     ON tool_usage_log(tool_name);
+
+-- ============================================================
+-- SESSION_ALERTS (loops and step budgets, see docs/loop-detection.md)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS session_alerts (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id      INTEGER NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+    ticket_id       INTEGER REFERENCES tickets(id) ON DELETE CASCADE,
+    source_agent_id TEXT,
+    agent_id        INTEGER REFERENCES agents(id) ON DELETE SET NULL,
+    kind            TEXT    NOT NULL CHECK(kind IN ('loop','step_budget')),
+    steps           INTEGER NOT NULL,
+    detail          TEXT    NOT NULL,
+    created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+    updated_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+    resolved_at     TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_alerts_session ON session_alerts(session_id);
+CREATE INDEX IF NOT EXISTS idx_session_alerts_ticket  ON session_alerts(ticket_id);
 
 -- ============================================================
 -- TICKET_METRICS (aggregated stats per ticket)

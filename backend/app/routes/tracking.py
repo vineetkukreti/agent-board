@@ -9,6 +9,7 @@ Endpoints:
     GET  /tracking/tickets/{id}/metrics — Aggregated metrics for a ticket
     GET  /tracking/agents/{id}/metrics  — Aggregated metrics for an agent
     GET  /tracking/overview            — Token usage and cost overview
+    GET  /tracking/alerts              — Agents that look stuck (loops, step budgets)
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from pydantic import BaseModel
 
 from app.database import get_db
 from app.middleware.auth import require_auth
+from app.services import loop_detection
 from app.realtime import broadcast
 
 router = APIRouter()
@@ -159,6 +161,9 @@ class ToolUsageEvent(BaseModel):
     error_message: Optional[str] = None
     input_tokens: int = 0
     output_tokens: int = 0
+    input_hash: Optional[str] = None
+    tool_use_id: Optional[str] = None
+    source_agent_id: Optional[str] = None
 
 
 class ToolUsageBatch(BaseModel):
@@ -554,19 +559,26 @@ async def log_tool_usage(
     db: aiosqlite.Connection = Depends(get_db),
     _current=Depends(require_auth),
 ):
-    """Log one or more tool usage events."""
+    """Log one or more tool usage events and flag agents that look stuck.
+
+    ``logged`` counts every event handled, including ``duplicates``: calls whose
+    ``tool_use_id`` is already stored, which are skipped.
+    """
     now = _now()
     count = 0
+    duplicates = 0
+    alert_changes: list[dict] = []
 
     for event in body.events:
         # Resolve session to get agent_id and ticket_id
         agent_id = None
         ticket_id = None
         db_session_id = None
+        row = None
 
         if event.session_id:
             cursor = await db.execute(
-                "SELECT id, agent_id, ticket_id FROM agent_sessions WHERE session_id = ?",
+                "SELECT id, agent_id, ticket_id, project_id, status FROM agent_sessions WHERE session_id = ?",
                 (event.session_id,),
             )
             row = await cursor.fetchone()
@@ -575,18 +587,35 @@ async def log_tool_usage(
                 agent_id = row["agent_id"]
                 ticket_id = row["ticket_id"]
 
-        await db.execute(
+        cursor = await db.execute(
             """INSERT INTO tool_usage_log
                (session_id, ticket_id, agent_id, tool_name, file_path, command,
                 lines_added, lines_removed, duration_ms, is_error, error_message,
-                input_tokens, output_tokens, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                input_tokens, output_tokens, created_at,
+                input_hash, tool_use_id, source_agent_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(tool_use_id) WHERE tool_use_id IS NOT NULL DO NOTHING""",
             (db_session_id, ticket_id, agent_id, event.tool_name, event.file_path,
              event.command, event.lines_added, event.lines_removed, event.duration_ms,
              1 if event.is_error else 0, event.error_message,
-             event.input_tokens, event.output_tokens, now),
+             event.input_tokens, event.output_tokens, now,
+             event.input_hash or None, event.tool_use_id or None, event.source_agent_id or None),
         )
         count += 1
+        if cursor.rowcount == 0:
+            duplicates += 1
+            continue
+
+        # Late events of a finished session are logged but cannot be stuck.
+        if row and row["status"] == "active":
+            alert_changes += await loop_detection.check_latest_step(
+                db,
+                session_id=db_session_id,
+                ticket_id=ticket_id,
+                agent_id=agent_id,
+                project_id=row["project_id"],
+                source_agent_id=event.source_agent_id or None,
+            )
 
         # Update ticket metrics incrementally
         if ticket_id:
@@ -605,7 +634,22 @@ async def log_tool_usage(
             )
 
     await db.commit()
-    return {"logged": count}
+
+    for change in alert_changes:
+        await broadcast("session.alert", change)
+
+    return {"logged": count, "duplicates": duplicates}
+
+
+@router.get("/alerts")
+async def list_alerts(
+    ticket_id: Optional[int] = None,
+    include_past: bool = False,
+    db: aiosqlite.Connection = Depends(get_db),
+    _current=Depends(require_auth),
+):
+    """Agents that look stuck now. ``include_past`` adds resolved and ended ones."""
+    return {"data": await loop_detection.list_alerts(db, ticket_id=ticket_id, include_past=include_past)}
 
 
 # ─── Metrics ───────────────────────────────────────────────────────────────────

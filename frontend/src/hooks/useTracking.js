@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { getTicketMetrics, getTrackingOverview, getTicketChanges, getTicketTrace } from '../api/tracking'
+import { getTicketMetrics, getTrackingOverview, getTicketChanges, getTicketTrace, getSessionAlerts } from '../api/tracking'
 
 export function useTicketMetrics(ticketId) {
   return useQuery({
@@ -31,4 +31,15 @@ export function useTicketTrace(ticketId) {
     queryFn: () => getTicketTrace(ticketId),
     enabled: !!ticketId,
   })
+}
+
+// One shared query for the whole board; each caller picks out its own ticket.
+export function useTicketAlerts(ticketId) {
+  const { data } = useQuery({
+    queryKey: ['session-alerts'],
+    queryFn: getSessionAlerts,
+    refetchInterval: 30000,
+    staleTime: 10000,
+  })
+  return (data ?? []).filter((alert) => alert.ticket_id === ticketId)
 }

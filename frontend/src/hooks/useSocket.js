@@ -41,11 +41,17 @@ export default function useSocket() {
     s.on('session.started', () => {
       queryClient.invalidateQueries({ queryKey: ['dashboard'] })
       queryClient.invalidateQueries({ queryKey: ['agents'] })
+      queryClient.invalidateQueries({ queryKey: ['session-alerts'] })
     })
 
     s.on('session.ended', () => {
       queryClient.invalidateQueries({ queryKey: ['dashboard'] })
       queryClient.invalidateQueries({ queryKey: ['agents'] })
+      queryClient.invalidateQueries({ queryKey: ['session-alerts'] })
+    })
+
+    s.on('session.alert', () => {
+      queryClient.invalidateQueries({ queryKey: ['session-alerts'] })
     })
 
     return () => {
@@ -54,6 +60,7 @@ export default function useSocket() {
       s.off('ticket.updated')
       s.off('session.started')
       s.off('session.ended')
+      s.off('session.alert')
     }
   }, [queryClient])
 }
