@@ -11,9 +11,10 @@
 
 set -uo pipefail
 
-LOG="/tmp/agent-board-hooks.log"
+HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOG="${AGENT_BOARD_HOOK_LOG:-/tmp/agent-board-hooks.log}"
 BUFFER="/tmp/agent-board-tool-buffer.jsonl"
-API="http://localhost:8001/api/v1"
+API="${AGENT_BOARD_API:-http://localhost:8001/api/v1}"
 KEYS_FILE="/home/vineet/Desktop/projects/agent-board/tools/agent_keys.json"
 SESSION_STORE="/tmp/agent-board-session-store.json"
 # Permanent API key — survives server restarts (no session tokens!)
@@ -223,26 +224,12 @@ try:
 except Exception:
     pass
 
-# Extract tokens from transcript JSONL
-tokens = {'input': 0, 'output': 0, 'cache_read': 0, 'cache_write': 0}
+# What the subagent used, one entry per API request
+requests = []
 try:
-    raw_input = sys.argv[6]
-    data = json.loads(raw_input)
-    # For subagents use agent_transcript_path; for main session use transcript_path
-    transcript = data.get('agent_transcript_path', '') or data.get('transcript_path', '')
-    if transcript and os.path.exists(transcript):
-        with open(transcript) as f:
-            for line in f:
-                try:
-                    msg = json.loads(line)
-                    usage = msg.get('usage', {})
-                    if usage:
-                        tokens['input'] = max(tokens['input'], usage.get('input_tokens', 0))
-                        tokens['output'] += usage.get('output_tokens', 0)
-                        tokens['cache_read'] = max(tokens['cache_read'], usage.get('cache_read_input_tokens', 0))
-                        tokens['cache_write'] = max(tokens['cache_write'], usage.get('cache_creation_input_tokens', 0))
-                except:
-                    pass
+    sys.path.insert(0, sys.argv[5])
+    from transcript_usage import usage_for_event
+    requests = usage_for_event(json.loads(sys.argv[6]))
 except Exception:
     pass
 
@@ -257,10 +244,7 @@ if parsed.get('is_error'):
 payload = json.dumps({
     'status': status,
     'summary': summary,
-    'input_tokens': tokens['input'],
-    'output_tokens': tokens['output'],
-    'cache_read_tokens': tokens['cache_read'],
-    'cache_write_tokens': tokens['cache_write'],
+    'requests': requests,
 }).encode()
 req = urllib.request.Request(
     sys.argv[2] + '/tracking/sessions/' + sys.argv[3] + '/end',
@@ -272,7 +256,7 @@ try:
     with urllib.request.urlopen(req, timeout=6) as resp:
         pass
 except: pass
-" "$RESULT" "$API" "$SID" "$HOOK_API_KEY" "" "$INPUT" 2>/dev/null || true
+" "$RESULT" "$API" "$SID" "$HOOK_API_KEY" "$HOOK_DIR" "$INPUT" 2>/dev/null || true
         log "SESSION-END: session=$SID hook=$HOOK"
     fi
     exit 0

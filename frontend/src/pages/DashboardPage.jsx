@@ -8,6 +8,7 @@ import {
 } from 'lucide-react'
 import { useDashboard } from '../hooks/useDashboard'
 import { useTrackingOverview } from '../hooks/useTracking'
+import { formatCost } from '../utils/cost'
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -204,7 +205,7 @@ export default function DashboardPage() {
             <StatCard
               icon={<DollarSign size={20} />}
               label="Cost Today"
-              value={`$${(tracking?.today?.cost_today ?? 0).toFixed(4)}`}
+              value={formatCost(tracking?.today?.cost_today, tracking?.today?.unpriced_tokens_today)}
               color="var(--success)"
             />
             <StatCard
@@ -216,7 +217,7 @@ export default function DashboardPage() {
             <StatCard
               icon={<DollarSign size={20} />}
               label="Total Cost"
-              value={`$${(tracking?.total_cost_usd ?? 0).toFixed(4)}`}
+              value={formatCost(tracking?.total_cost_usd, tracking?.unpriced_tokens)}
               color="var(--warning)"
             />
           </>

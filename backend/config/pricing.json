@@ -1,23 +1,133 @@
 {
+  "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+  "as_of": "2026-12-25",
   "models": {
+    "claude-fable-5-2": {
+      "input_per_1m": 8,
+      "output_per_1m": 40,
+      "cache_read_per_1m": 0.2,
+      "cache_write_per_1m": 10.0,
+      "cache_write_1h_per_1m": 16
+    },
+    "claude-fable-5-1": {
+      "input_per_1m": 10,
+      "output_per_1m": 50,
+      "cache_read_per_1m": 0.25,
+      "cache_write_per_1m": 12.5,
+      "cache_write_1h_per_1m": 20
+    },
+    "claude-fable-5": {
+      "input_per_1m": 10,
+      "output_per_1m": 50,
+      "cache_read_per_1m": 1,
+      "cache_write_per_1m": 12.5,
+      "cache_write_1h_per_1m": 20
+    },
+    "claude-opus-5-6": {
+      "input_per_1m": 4,
+      "output_per_1m": 20,
+      "cache_read_per_1m": 0.2,
+      "cache_write_per_1m": 5.0,
+      "cache_write_1h_per_1m": 8
+    },
+    "claude-opus-5-5": {
+      "input_per_1m": 4,
+      "output_per_1m": 20,
+      "cache_read_per_1m": 0.2,
+      "cache_write_per_1m": 5.0,
+      "cache_write_1h_per_1m": 8
+    },
+    "claude-opus-5": {
+      "input_per_1m": 5,
+      "output_per_1m": 25,
+      "cache_read_per_1m": 0.5,
+      "cache_write_per_1m": 6.25,
+      "cache_write_1h_per_1m": 10
+    },
+    "claude-opus-4-8": {
+      "input_per_1m": 5,
+      "output_per_1m": 25,
+      "cache_read_per_1m": 0.5,
+      "cache_write_per_1m": 6.25,
+      "cache_write_1h_per_1m": 10
+    },
+    "claude-opus-4-7": {
+      "input_per_1m": 5,
+      "output_per_1m": 25,
+      "cache_read_per_1m": 0.5,
+      "cache_write_per_1m": 6.25,
+      "cache_write_1h_per_1m": 10
+    },
     "claude-opus-4-6": {
-      "input_per_1m": 15.00,
-      "output_per_1m": 75.00,
-      "cache_read_per_1m": 1.50,
-      "cache_write_per_1m": 18.75
+      "input_per_1m": 5,
+      "output_per_1m": 25,
+      "cache_read_per_1m": 0.5,
+      "cache_write_per_1m": 6.25,
+      "cache_write_1h_per_1m": 10
+    },
+    "claude-opus-4-5": {
+      "input_per_1m": 5,
+      "output_per_1m": 25,
+      "cache_read_per_1m": 0.5,
+      "cache_write_per_1m": 6.25,
+      "cache_write_1h_per_1m": 10
+    },
+    "claude-sonnet-5-6": {
+      "input_per_1m": 2,
+      "output_per_1m": 10,
+      "cache_read_per_1m": 0.1,
+      "cache_write_per_1m": 2.5,
+      "cache_write_1h_per_1m": 4
+    },
+    "claude-sonnet-5-5": {
+      "input_per_1m": 2,
+      "output_per_1m": 10,
+      "cache_read_per_1m": 0.1,
+      "cache_write_per_1m": 2.5,
+      "cache_write_1h_per_1m": 4
+    },
+    "claude-sonnet-5": {
+      "input_per_1m": 2,
+      "output_per_1m": 10,
+      "cache_read_per_1m": 0.2,
+      "cache_write_per_1m": 2.5,
+      "cache_write_1h_per_1m": 4
     },
     "claude-sonnet-4-6": {
-      "input_per_1m": 3.00,
-      "output_per_1m": 15.00,
-      "cache_read_per_1m": 0.30,
-      "cache_write_per_1m": 3.75
+      "input_per_1m": 3,
+      "output_per_1m": 15,
+      "cache_read_per_1m": 0.3,
+      "cache_write_per_1m": 3.75,
+      "cache_write_1h_per_1m": 6
+    },
+    "claude-sonnet-4-5": {
+      "input_per_1m": 3,
+      "output_per_1m": 15,
+      "cache_read_per_1m": 0.3,
+      "cache_write_per_1m": 3.75,
+      "cache_write_1h_per_1m": 6
+    },
+    "claude-haiku-5-5": {
+      "input_per_1m": 0.1,
+      "output_per_1m": 0.5,
+      "cache_read_per_1m": 0.01,
+      "cache_write_per_1m": 0.125,
+      "cache_write_1h_per_1m": 0.2,
+      "long_prompt": {
+        "above_prompt_tokens": 100000,
+        "input_per_1m": 0.5,
+        "output_per_1m": 2.5,
+        "cache_read_per_1m": 0.05,
+        "cache_write_per_1m": 0.625,
+        "cache_write_1h_per_1m": 1.0
+      }
     },
     "claude-haiku-4-5": {
-      "input_per_1m": 0.80,
-      "output_per_1m": 4.00,
-      "cache_read_per_1m": 0.08,
-      "cache_write_per_1m": 1.00
+      "input_per_1m": 1,
+      "output_per_1m": 5,
+      "cache_read_per_1m": 0.1,
+      "cache_write_per_1m": 1.25,
+      "cache_write_1h_per_1m": 2
     }
-  },
-  "default_model": "claude-sonnet-4-6"
+  }
 }

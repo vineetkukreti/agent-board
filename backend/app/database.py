@@ -28,6 +28,23 @@ def _resolved_db_path() -> Path:
     return p
 
 
+# Columns added after a table first shipped. CREATE TABLE IF NOT EXISTS leaves existing
+# tables alone, so older databases need them added.
+_ADDED_COLUMNS = [
+    ("agent_sessions", "unpriced_tokens", "INTEGER NOT NULL DEFAULT 0"),
+    ("agent_sessions", "cost_breakdown", "TEXT"),
+    ("agent_sessions", "model", "TEXT"),
+    ("ticket_metrics", "unpriced_tokens", "INTEGER NOT NULL DEFAULT 0"),
+]
+
+
+async def _add_missing_columns(db: aiosqlite.Connection) -> None:
+    for table, column, definition in _ADDED_COLUMNS:
+        cursor = await db.execute(f"PRAGMA table_info({table})")
+        if column not in {row[1] for row in await cursor.fetchall()}:
+            await db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
 async def init_db() -> None:
     db_path = _resolved_db_path()
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -40,6 +57,7 @@ async def init_db() -> None:
         if _SCHEMA_PATH.exists():
             schema_sql = _SCHEMA_PATH.read_text()
             await db.executescript(schema_sql)
+            await _add_missing_columns(db)
         else:
             raise FileNotFoundError(f"Schema file not found: {_SCHEMA_PATH}")
 

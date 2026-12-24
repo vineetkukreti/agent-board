@@ -16,54 +16,24 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Optional
 
 import sqlite3
 
 import aiosqlite
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 
 from app.database import get_db
 from app.middleware.auth import require_auth
 from app.realtime import broadcast
+from app.services.pricing import price_session
 
 router = APIRouter()
-
-# Load pricing config
-PRICING_FILE = Path(__file__).parent.parent.parent / "config" / "pricing.json"
-PRICING = {}
-if PRICING_FILE.exists():
-    PRICING = json.loads(PRICING_FILE.read_text())
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-
-
-def _calc_cost(model: str, input_t: int, output_t: int, cache_read: int = 0, cache_write: int = 0) -> float:
-    """Calculate USD cost from token counts."""
-    models = PRICING.get("models", {})
-    # Try exact match, then partial match
-    rates = models.get(model)
-    if not rates:
-        for key, val in models.items():
-            if key in (model or ""):
-                rates = val
-                break
-    if not rates:
-        rates = models.get(PRICING.get("default_model", "claude-sonnet-4-6"), {})
-    if not rates:
-        return 0.0
-
-    cost = (
-        (input_t / 1_000_000) * rates.get("input_per_1m", 0)
-        + (output_t / 1_000_000) * rates.get("output_per_1m", 0)
-        + (cache_read / 1_000_000) * rates.get("cache_read_per_1m", 0)
-        + (cache_write / 1_000_000) * rates.get("cache_write_per_1m", 0)
-    )
-    return round(cost, 6)
 
 
 def _cwd_to_project_slug(cwd: str) -> str:
@@ -138,11 +108,32 @@ class AutoRegisterRequest(BaseModel):
     model: Optional[str] = None
 
 
+class RequestUsage(BaseModel):
+    """Token usage of one model API request."""
+    model: Optional[str] = None
+    speed: Optional[str] = None
+    input_tokens: int = Field(0, ge=0)
+    output_tokens: int = Field(0, ge=0)
+    cache_read_tokens: int = Field(0, ge=0)
+    cache_write_tokens: int = Field(0, ge=0)
+    cache_write_1h_tokens: int = Field(0, ge=0)  # the part of cache_write_tokens kept for 1 hour
+
+    @model_validator(mode="after")
+    def _one_hour_writes_are_a_subset(self):
+        if self.cache_write_1h_tokens > self.cache_write_tokens:
+            raise ValueError("cache_write_1h_tokens cannot exceed cache_write_tokens")
+        return self
+
+
 class EndSessionRequest(BaseModel):
-    input_tokens: int = 0
-    output_tokens: int = 0
-    cache_read_tokens: int = 0
-    cache_write_tokens: int = 0
+    # Preferred: one entry per API request. The totals below are then ignored.
+    requests: list[RequestUsage] = []
+    # Fallback for callers that only know the session's totals.
+    model: Optional[str] = None
+    input_tokens: int = Field(0, ge=0)
+    output_tokens: int = Field(0, ge=0)
+    cache_read_tokens: int = Field(0, ge=0)
+    cache_write_tokens: int = Field(0, ge=0)
     summary: str = ""
     status: str = "completed"
 
@@ -289,11 +280,15 @@ async def auto_register(
     row = await cursor.fetchone()
     if row:
         agent_id = row["id"]
+        if body.model:
+            await db.execute(
+                "UPDATE agents SET model = ?, updated_at = ? WHERE id = ?", (body.model, now, agent_id)
+            )
     else:
         display_name = body.agent_name.replace("-", " ").title()
         cursor = await db.execute(
             "INSERT INTO agents (name, display_name, model, status, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?)",
-            (body.agent_name, display_name, body.model or "claude-sonnet-4-6", now, now),
+            (body.agent_name, display_name, body.model, now, now),
         )
         agent_id = cursor.lastrowid
 
@@ -368,16 +363,16 @@ async def auto_register(
     session_id = body.session_id or f"{body.agent_name}-{int(datetime.now(timezone.utc).timestamp())}"
     try:
         cursor = await db.execute(
-            """INSERT INTO agent_sessions (session_id, agent_id, ticket_id, project_id, cwd, task_description, status, started_at)
-               VALUES (?, ?, ?, ?, ?, ?, 'active', ?)""",
-            (session_id, agent_id, ticket_id, project_id, body.cwd, body.task_description, now),
+            """INSERT INTO agent_sessions (session_id, agent_id, ticket_id, project_id, cwd, task_description, model, status, started_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)""",
+            (session_id, agent_id, ticket_id, project_id, body.cwd, body.task_description, body.model, now),
         )
         db_session_id = cursor.lastrowid
     except sqlite3.IntegrityError:
         # Session already exists (UNIQUE constraint) — update it
         await db.execute(
-            "UPDATE agent_sessions SET agent_id=?, ticket_id=?, status='active' WHERE session_id=?",
-            (agent_id, ticket_id, session_id),
+            "UPDATE agent_sessions SET agent_id=?, ticket_id=?, model=?, status='active' WHERE session_id=?",
+            (agent_id, ticket_id, body.model, session_id),
         )
         cursor = await db.execute("SELECT id FROM agent_sessions WHERE session_id=?", (session_id,))
         row = await cursor.fetchone()
@@ -416,31 +411,39 @@ async def end_session(
     now = _now()
 
     cursor = await db.execute(
-        "SELECT id, agent_id, ticket_id, started_at FROM agent_sessions WHERE session_id = ?",
+        "SELECT id, agent_id, ticket_id, model, started_at FROM agent_sessions WHERE session_id = ?",
         (session_id,),
     )
     session = await cursor.fetchone()
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
-    # Get agent model for cost calc
-    model = "claude-sonnet-4-6"
-    if session["agent_id"]:
+    # The most specific model we were told about; may stay unknown
+    model = body.model or session["model"]
+    if not model and session["agent_id"]:
         c = await db.execute("SELECT model FROM agents WHERE id = ?", (session["agent_id"],))
         r = await c.fetchone()
-        if r and r["model"]:
-            model = r["model"]
+        model = r["model"] if r else None
 
-    cost = _calc_cost(model, body.input_tokens, body.output_tokens, body.cache_read_tokens, body.cache_write_tokens)
+    if body.requests:
+        usage = price_session([{**r.model_dump(), "model": r.model or model} for r in body.requests])
+        model = max(usage.breakdown, key=lambda g: g["output_tokens"])["model"] if usage.breakdown else model
+    else:
+        totals = body.model_dump(
+            include={"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"}
+        )
+        usage = price_session([{**totals, "model": model}], is_total=True)
+    tokens = usage.tokens
 
     # Update session
     await db.execute(
         """UPDATE agent_sessions
            SET status=?, input_tokens=?, output_tokens=?, cache_read_tokens=?, cache_write_tokens=?,
-               total_cost_usd=?, summary=?, ended_at=?
+               total_cost_usd=?, unpriced_tokens=?, cost_breakdown=?, model=?, summary=?, ended_at=?
            WHERE session_id=?""",
-        (body.status, body.input_tokens, body.output_tokens, body.cache_read_tokens,
-         body.cache_write_tokens, cost, body.summary, now, session_id),
+        (body.status, tokens["input_tokens"], tokens["output_tokens"], tokens["cache_read_tokens"],
+         tokens["cache_write_tokens"], usage.cost_usd, usage.unpriced_tokens,
+         json.dumps(usage.breakdown), model, body.summary, now, session_id),
     )
 
     # Update ticket metrics
@@ -457,19 +460,20 @@ async def end_session(
 
         await db.execute(
             """INSERT INTO ticket_metrics (ticket_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                   total_cost_usd, duration_seconds, session_count, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                   total_cost_usd, unpriced_tokens, duration_seconds, session_count, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
                ON CONFLICT(ticket_id) DO UPDATE SET
                    input_tokens = input_tokens + excluded.input_tokens,
                    output_tokens = output_tokens + excluded.output_tokens,
                    cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
                    cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
                    total_cost_usd = total_cost_usd + excluded.total_cost_usd,
+                   unpriced_tokens = unpriced_tokens + excluded.unpriced_tokens,
                    duration_seconds = duration_seconds + excluded.duration_seconds,
                    session_count = session_count + 1,
                    updated_at = excluded.updated_at""",
-            (ticket_id, body.input_tokens, body.output_tokens, body.cache_read_tokens,
-             body.cache_write_tokens, cost, duration, now),
+            (ticket_id, tokens["input_tokens"], tokens["output_tokens"], tokens["cache_read_tokens"],
+             tokens["cache_write_tokens"], usage.cost_usd, usage.unpriced_tokens, duration, now),
         )
 
         # Close ticket if session completed
@@ -502,10 +506,16 @@ async def end_session(
         "agent_id": session["agent_id"],
         "ticket_id": ticket_id,
         "status": body.status,
-        "cost_usd": cost,
+        "cost_usd": usage.reported_cost,
+        "unpriced_tokens": usage.unpriced_tokens,
     })
 
-    return {"ok": True, "cost_usd": cost, "session_id": session_id}
+    return {
+        "ok": True,
+        "cost_usd": usage.reported_cost,
+        "unpriced_tokens": usage.unpriced_tokens,
+        "session_id": session_id,
+    }
 
 
 @router.get("/sessions")
@@ -621,7 +631,7 @@ async def get_ticket_metrics(
     cursor = await db.execute("SELECT * FROM ticket_metrics WHERE ticket_id = ?", (ticket_id,))
     row = await cursor.fetchone()
     if not row:
-        return {"ticket_id": ticket_id, "input_tokens": 0, "output_tokens": 0, "total_cost_usd": 0}
+        return {"ticket_id": ticket_id, "input_tokens": 0, "output_tokens": 0, "total_cost_usd": 0, "unpriced_tokens": 0}
 
     metrics = _row_to_dict(row)
 
@@ -642,7 +652,7 @@ async def get_ticket_metrics(
 
     # Get sessions for this ticket
     cursor = await db.execute(
-        "SELECT session_id, status, input_tokens, output_tokens, total_cost_usd, started_at, ended_at FROM agent_sessions WHERE ticket_id = ?",
+        "SELECT session_id, status, model, input_tokens, output_tokens, total_cost_usd, unpriced_tokens, started_at, ended_at FROM agent_sessions WHERE ticket_id = ?",
         (ticket_id,),
     )
     metrics["sessions"] = [_row_to_dict(r) for r in await cursor.fetchall()]
@@ -664,7 +674,8 @@ async def get_agent_metrics(
                COALESCE(SUM(s.input_tokens), 0) as input_tokens,
                COALESCE(SUM(s.output_tokens), 0) as output_tokens,
                COALESCE(SUM(s.cache_read_tokens), 0) as cache_read_tokens,
-               COALESCE(SUM(s.total_cost_usd), 0) as total_cost_usd
+               COALESCE(SUM(s.total_cost_usd), 0) as total_cost_usd,
+               COALESCE(SUM(s.unpriced_tokens), 0) as unpriced_tokens
            FROM agent_sessions s WHERE s.agent_id = ?""",
         (agent_id,),
     )
@@ -681,7 +692,7 @@ async def get_agent_metrics(
 
     # Recent sessions
     cursor = await db.execute(
-        """SELECT session_id, ticket_id, status, input_tokens, output_tokens, total_cost_usd, started_at, ended_at, task_description
+        """SELECT session_id, ticket_id, status, model, input_tokens, output_tokens, total_cost_usd, unpriced_tokens, started_at, ended_at, task_description
            FROM agent_sessions WHERE agent_id = ? ORDER BY started_at DESC LIMIT 20""",
         (agent_id,),
     )
@@ -704,7 +715,8 @@ async def tracking_overview(
                COALESCE(SUM(input_tokens), 0) as total_input_tokens,
                COALESCE(SUM(output_tokens), 0) as total_output_tokens,
                COALESCE(SUM(cache_read_tokens), 0) as total_cache_read_tokens,
-               COALESCE(SUM(total_cost_usd), 0) as total_cost_usd
+               COALESCE(SUM(total_cost_usd), 0) as total_cost_usd,
+               COALESCE(SUM(unpriced_tokens), 0) as unpriced_tokens
            FROM agent_sessions"""
     )
     totals = _row_to_dict(await cursor.fetchone())
@@ -716,7 +728,8 @@ async def tracking_overview(
                COUNT(*) as sessions_today,
                COALESCE(SUM(input_tokens), 0) as input_tokens_today,
                COALESCE(SUM(output_tokens), 0) as output_tokens_today,
-               COALESCE(SUM(total_cost_usd), 0) as cost_today
+               COALESCE(SUM(total_cost_usd), 0) as cost_today,
+               COALESCE(SUM(unpriced_tokens), 0) as unpriced_tokens_today
            FROM agent_sessions WHERE started_at >= ?""",
         (today,),
     )
@@ -724,7 +737,7 @@ async def tracking_overview(
 
     # Top agents by cost
     cursor = await db.execute(
-        """SELECT a.name, a.display_name, SUM(s.total_cost_usd) as cost, SUM(s.input_tokens + s.output_tokens) as tokens
+        """SELECT a.name, a.display_name, SUM(s.total_cost_usd) as cost, SUM(s.unpriced_tokens) as unpriced_tokens, SUM(s.input_tokens + s.output_tokens) as tokens
            FROM agent_sessions s JOIN agents a ON a.id = s.agent_id
            GROUP BY s.agent_id ORDER BY cost DESC LIMIT 10"""
     )
@@ -732,7 +745,7 @@ async def tracking_overview(
 
     # Top projects by cost
     cursor = await db.execute(
-        """SELECT p.name, SUM(s.total_cost_usd) as cost, SUM(s.input_tokens + s.output_tokens) as tokens
+        """SELECT p.name, SUM(s.total_cost_usd) as cost, SUM(s.unpriced_tokens) as unpriced_tokens, SUM(s.input_tokens + s.output_tokens) as tokens
            FROM agent_sessions s JOIN projects p ON p.id = s.project_id
            GROUP BY s.project_id ORDER BY cost DESC LIMIT 10"""
     )
