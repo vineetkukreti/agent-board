@@ -169,7 +169,8 @@ Agent finishes
 
 | File | What it does |
 |------|-------------|
-| `backend/app/routes/tickets.py` | Most complex route — full ticket CRUD + state machine (818 lines) |
+| `backend/app/routes/tickets.py` | Most complex route — full ticket CRUD, comments, blockers, bulk operations |
+| `backend/app/services/ticket_service.py` | Ticket state machine — the only place that changes a ticket's status |
 | `backend/app/routes/tracking.py` | Auto-registration + cost tracking (710 lines) |
 | `backend/src/db/schema.sql` | Single source of truth for the DB schema |
 | `backend/app/middleware/auth.py` | Both auth paths (agent key + admin session) |
@@ -181,19 +182,31 @@ Agent finishes
 
 ## Ticket State Machine
 
-All status transitions are enforced server-side in `routes/tickets.py`:
+`backend/app/services/ticket_service.py` holds the transition table and is the only code that changes the status of an existing ticket:
 
-```
-todo  ──────────────────────►  in_progress  ──►  review  ──►  done
-  ▲                               │   ▲                          (terminal)
-  │                               ▼   │
-  │                           blocked ─┘
-  │
-  └──────────────────────────────────────────────────────────── cancelled
-                                                                  (terminal)
-```
+| From | Allowed next status |
+|------|---------------------|
+| `todo` | `in_progress`, `cancelled` |
+| `in_progress` | `review`, `done`, `blocked`, `todo`, `cancelled` |
+| `blocked` | `in_progress`, `cancelled` |
+| `review` | `done`, `in_progress`, `cancelled` |
+| `done`, `cancelled` | none (terminal) |
 
-Use the dedicated transition endpoints — do not `PUT` the status field directly.
+Every endpoint enforces it: the lifecycle endpoints (`/start`, `/block`, `/unblock`, `/review`, `/done`), `PUT /tickets/{id}` and `POST /tickets/bulk/status`.
+
+| Response | Meaning |
+|----------|---------|
+| `422` | The table does not allow this move. `detail` lists the moves that are allowed. |
+| `409` | Another client changed the status while this request was running. Reload the ticket and decide again. |
+
+- Prefer the lifecycle endpoints. `/block` also records a reason, which `PUT` cannot.
+- `PUT` accepts the ticket's current status alongside other edits and ignores it.
+- `bulk/status` is all or nothing: one missing ticket (`404`) or illegal move (`422`) leaves every ticket unchanged. Tickets already in the target status are counted as `unchanged`.
+- A completed agent session or a merged PR closes a ticket from any open status, skipping the table, but never touches a `done` or `cancelled` ticket.
+
+The `409` check covers status only. Concurrent edits to other fields, such as the title, are still last-write-wins.
+
+When adding code that changes a status, call `change_status()` (or `close_from_automation()` for automated closes) and commit afterwards. Do not write `UPDATE tickets SET status` in a route.
 
 ---
 
@@ -362,10 +375,24 @@ API key resolution order:
 
 ---
 
+## Running the Tests
+
+```bash
+cd backend
+source venv/bin/activate
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+Each test gets its own temporary SQLite file, so your local database is never touched and no server needs to be running. The `board` fixture in `backend/tests/conftest.py` seeds rows directly and reads them back, so tests can check what was actually stored as well as the HTTP response.
+
+---
+
 ## Pull Request Guidelines
 
 - **Target branch:** `main`
 - Keep PRs focused — one feature or fix per PR
+- Run the backend tests, and add one for any behavior you change
 - Include a short description of what changed and why
 - If you're adding a new API endpoint, note the route and method in the PR description
 - The project owner reviews and merges all PRs

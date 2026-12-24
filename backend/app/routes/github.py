@@ -22,6 +22,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 
 from app.database import get_db_ctx
 from app.services.activity_service import log_activity
+from app.services.ticket_service import close_from_automation
 
 router = APIRouter()
 logger = logging.getLogger("agent_board.github")
@@ -247,28 +248,11 @@ async def _handle_pull_request(payload: dict) -> dict:
                     "pr_repo": repo_name,
                 })
 
-                current_status = ticket["status"]
-                if current_status not in ("done", "cancelled"):
-                    await db.execute(
-                        "UPDATE tickets SET status = 'done', closed_at = datetime('now'), "
-                        "updated_at = datetime('now') WHERE id = ?",
-                        (tid,),
-                    )
-                    await log_activity(
-                        db,
-                        event_type="ticket.done",
-                        entity_type="ticket",
-                        entity_id=tid,
-                        agent_id=None,
-                        project_id=ticket["project_id"],
-                        old_value=current_status,
-                        new_value="done",
-                        summary=f"Ticket #{tid} auto-closed: PR #{pr_number} merged",
-                    )
-
-                comment = (
-                    f"**Pull Request Merged:** [#{pr_number} {pr_title}]({pr_url})\n"
-                    f"Ticket automatically moved to **done**."
+                closed = await close_from_automation(db, tid, reason=f"PR #{pr_number} merged")
+                comment = f"**Pull Request Merged:** [#{pr_number} {pr_title}]({pr_url})\n" + (
+                    "Ticket automatically moved to **done**."
+                    if closed
+                    else f"Ticket left as **{ticket['status']}**."
                 )
                 await _add_comment(db, tid, comment, ticket["project_id"])
 

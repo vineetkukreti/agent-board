@@ -50,6 +50,20 @@ async def init_db() -> None:
             seed_sql = _SEED_PATH.read_text()
             await db.executescript(seed_sql)
 
+        # Repair rows from before the ticket service existed: /done stored the
+        # text "datetime('now')" in closed_at instead of a timestamp.
+        await db.execute(
+            """
+            UPDATE tickets
+            SET closed_at = COALESCE(
+                (SELECT MAX(l.created_at) FROM activity_log l
+                 WHERE l.entity_type = 'ticket' AND l.entity_id = tickets.id
+                   AND l.event_type = 'ticket.done'),
+                updated_at)
+            WHERE closed_at = 'datetime(''now'')'
+            """
+        )
+
         await db.commit()
 
 
