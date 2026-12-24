@@ -56,4 +56,5 @@ Frontend folders:
 - Put shared backend behavior in `services/` before copying it between route modules.
 - Keep generated media and marketing assets in `marketing-video-launch/`; do not import those files into runtime app code.
 - Verify frontend changes with `npm run build` from `frontend/`.
-- Verify backend imports with `python -m compileall app` from `backend/`.
+- Change ticket status only through `backend/app/services/ticket_service.py`.
+- Verify backend changes with `python -m pytest` from `backend/` (install `requirements-dev.txt` first).
