@@ -50,7 +50,26 @@ async def init_db() -> None:
             seed_sql = _SEED_PATH.read_text()
             await db.executescript(seed_sql)
 
+        await _repair_closed_at(db)
         await db.commit()
+
+
+async def _repair_closed_at(db: aiosqlite.Connection) -> None:
+    """Fix rows where POST /tickets/{id}/done stored the text "datetime('now')".
+
+    Uses the logged completion time, or updated_at if there is no log entry.
+    """
+    await db.execute(
+        """
+        UPDATE tickets
+        SET closed_at = COALESCE(
+            (SELECT MAX(created_at) FROM activity_log
+             WHERE entity_type = 'ticket' AND entity_id = tickets.id
+               AND event_type = 'ticket.done'),
+            updated_at)
+        WHERE closed_at = 'datetime(''now'')'
+        """
+    )
 
 
 @asynccontextmanager
