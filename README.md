@@ -232,6 +232,17 @@ All endpoints under `/api/v1/`. Full docs at `/docs`.
 
 ---
 
+## Tests
+
+```bash
+cd backend
+source venv/bin/activate
+pip install -r requirements-dev.txt
+pytest
+```
+
+---
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, architecture walkthrough, and contribution guidelines.
