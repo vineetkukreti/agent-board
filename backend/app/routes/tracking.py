@@ -28,6 +28,7 @@ from pydantic import BaseModel
 from app.database import get_db
 from app.middleware.auth import require_auth
 from app.realtime import broadcast
+from app.services.ticket_service import complete_from_automation
 
 router = APIRouter()
 
@@ -474,9 +475,11 @@ async def end_session(
 
         # Close ticket if session completed
         if body.status == "completed":
-            await db.execute(
-                "UPDATE tickets SET status='done', close_summary=?, closed_at=?, updated_at=? WHERE id=? AND status != 'done'",
-                (body.summary or "Completed by agent", now, now, ticket_id),
+            await complete_from_automation(
+                db,
+                ticket_id,
+                agent_id=session["agent_id"],
+                close_summary=body.summary or "Completed by agent",
             )
 
             # Auto-complete sprint if all tickets are done

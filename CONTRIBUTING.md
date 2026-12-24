@@ -169,7 +169,8 @@ Agent finishes
 
 | File | What it does |
 |------|-------------|
-| `backend/app/routes/tickets.py` | Most complex route — full ticket CRUD + state machine (818 lines) |
+| `backend/app/routes/tickets.py` | Most complex route — full ticket CRUD, lifecycle, and bulk endpoints |
+| `backend/app/services/ticket_service.py` | Ticket state machine — the only writer of ticket status |
 | `backend/app/routes/tracking.py` | Auto-registration + cost tracking (710 lines) |
 | `backend/src/db/schema.sql` | Single source of truth for the DB schema |
 | `backend/app/middleware/auth.py` | Both auth paths (agent key + admin session) |
@@ -181,19 +182,37 @@ Agent finishes
 
 ## Ticket State Machine
 
-All status transitions are enforced server-side in `routes/tickets.py`:
+`backend/app/services/ticket_service.py` is the only code that changes the status of an existing ticket. Every endpoint goes through it.
 
-```
-todo  ──────────────────────►  in_progress  ──►  review  ──►  done
-  ▲                               │   ▲                          (terminal)
-  │                               ▼   │
-  │                           blocked ─┘
-  │
-  └──────────────────────────────────────────────────────────── cancelled
-                                                                  (terminal)
-```
+| From | Allowed next status |
+|------|---------------------|
+| `todo` | `in_progress`, `cancelled` |
+| `in_progress` | `review`, `done`, `blocked`, `todo`, `cancelled` |
+| `blocked` | `in_progress`, `cancelled` |
+| `review` | `done`, `in_progress`, `cancelled` |
+| `done`, `cancelled` | none (terminal) |
 
-Use the dedicated transition endpoints — do not `PUT` the status field directly.
+Each transition also:
+
+- sets `closed_at` when the ticket moves to `done`
+- resolves the ticket's active blockers when it leaves `blocked`
+- writes a `ticket.<status>` row to `activity_log` with the old status, the new status and the agent that made the call
+
+### API behaviour
+
+| Request | Result |
+|---------|--------|
+| Illegal transition | `422`, nothing changes |
+| Another request changed the status first | `409`; reload the ticket and retry |
+| `PUT /tickets/{id}` with the current status | Not a transition; the other fields are saved |
+| `PUT /tickets/{id}` with an illegal status | `422`; the other fields are **not** saved |
+| `POST /tickets/bulk/status` with any illegal or unknown ticket | `422` or `404` naming the tickets; none are moved |
+
+`409` covers status changes only. Concurrent edits to other fields, such as the title, are still last-write-wins.
+
+Merged pull requests and completed agent sessions can close a ticket from any open status, because the work has already finished. They never change a `done` or `cancelled` ticket.
+
+Prefer the dedicated endpoints (`/start`, `/block`, `/unblock`, `/review`, `/done`): `/block` records a reason and `/done` accepts a summary. In backend code, call `transition_ticket()` and then commit; never write `tickets.status` with your own `UPDATE`.
 
 ---
 
@@ -265,6 +284,19 @@ Foreign key cascades: deleting a project cascades to its tickets, sprints, and s
 2. The schema runs on `init_db()` which fires on server startup
 3. For an existing database, either delete `backend/data/agent-board.db` (dev only) or write a migration script
 4. There is currently no migration framework — changes are applied manually
+
+---
+
+## Running the Tests
+
+```bash
+cd backend
+source venv/bin/activate
+pip install -r requirements-dev.txt
+pytest
+```
+
+Tests run the real FastAPI app against a temporary SQLite file, so they never touch `backend/data/`. Use the `board` fixture in `backend/tests/conftest.py`: it provides an authenticated client and direct SQL access. Assert on the final database rows as well as the response.
 
 ---
 

@@ -640,6 +640,16 @@ Check:
 4. Browser is pointed at the correct API base URL.
 5. CORS allows the frontend origin.
 
+### A ticket will not move to another status
+
+The board only accepts certain moves. For example, a `todo` ticket must be started before it can be done, and `done` and `cancelled` tickets cannot be reopened; create a new ticket instead. The error message lists the allowed statuses.
+
+A bulk move changes either every selected ticket or none. If it fails, deselect the tickets named in the message and try again.
+
+If the message says the ticket was changed by another request, reload it and retry.
+
+See [the ticket state machine](../CONTRIBUTING.md#ticket-state-machine) for the full table.
+
 ### Port conflict
 
 ```bash
