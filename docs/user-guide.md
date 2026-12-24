@@ -473,6 +473,15 @@ Interactive API documentation:
 http://localhost:8001/docs
 ```
 
+### Ending a Session
+
+`POST /tracking/sessions/{session_id}/end` records a session's tokens and cost, and adds them to its ticket. It is safe to retry after a timeout:
+
+- Only the first call counts. A repeat call changes nothing, even if it sends different numbers, and returns the stored cost with `"already_ended": true`.
+- `status` must be `completed` (also closes the ticket) or `error` (leaves the ticket open). Anything else returns `422`.
+- The flush daemon closes sessions still active after an hour, without usage. If the agent reports its real end later, that report is still counted, once.
+- Calling `/tracking/auto-register` with the ID of an ended session starts a new run with its own ticket and start time, and that run can be ended again. The session row keeps only the latest run's usage; each ticket keeps its own.
+
 ## Realtime Updates
 
 The backend mounts Socket.IO alongside FastAPI. The frontend uses `useSocket()` at the app root to listen for server events and invalidate React Query caches.

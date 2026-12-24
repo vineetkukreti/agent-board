@@ -17,7 +17,7 @@ import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 import sqlite3
 
@@ -30,6 +30,10 @@ from app.middleware.auth import require_auth
 from app.realtime import broadcast
 
 router = APIRouter()
+
+# Summary that hooks/flush_daemon.py writes when it closes a session nobody ended.
+# Such a session has no usage recorded yet, so its real end must still count.
+AUTO_CLOSED_SUMMARY = "Auto-closed: orphaned session"
 
 # Load pricing config
 PRICING_FILE = Path(__file__).parent.parent.parent / "config" / "pricing.json"
@@ -144,7 +148,7 @@ class EndSessionRequest(BaseModel):
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     summary: str = ""
-    status: str = "completed"
+    status: Literal["completed", "error"] = "completed"
 
 
 class ToolUsageEvent(BaseModel):
@@ -374,7 +378,13 @@ async def auto_register(
         )
         db_session_id = cursor.lastrowid
     except sqlite3.IntegrityError:
-        # Session already exists (UNIQUE constraint) — update it
+        # Session already exists (UNIQUE constraint) — update it. If it had ended,
+        # this is a new run, so its duration must not include the previous one.
+        await db.execute(
+            """UPDATE agent_sessions SET started_at=?, ended_at=NULL, summary=NULL
+               WHERE session_id=? AND status != 'active'""",
+            (now, session_id),
+        )
         await db.execute(
             "UPDATE agent_sessions SET agent_id=?, ticket_id=?, status='active' WHERE session_id=?",
             (agent_id, ticket_id, session_id),
@@ -412,7 +422,11 @@ async def end_session(
     db: aiosqlite.Connection = Depends(get_db),
     _current=Depends(require_auth),
 ):
-    """End a session, record token counts, update ticket metrics."""
+    """End a session, record token counts, update ticket metrics.
+
+    Safe to retry: only the first call counts. Later calls change nothing and
+    return the stored cost with ``already_ended: true``.
+    """
     now = _now()
 
     cursor = await db.execute(
@@ -433,15 +447,30 @@ async def end_session(
 
     cost = _calc_cost(model, body.input_tokens, body.output_tokens, body.cache_read_tokens, body.cache_write_tokens)
 
-    # Update session
-    await db.execute(
+    # Update session. The WHERE clause lets exactly one call through, even when
+    # retries arrive at the same time; checking the status beforehand would not.
+    claimed = await db.execute(
         """UPDATE agent_sessions
            SET status=?, input_tokens=?, output_tokens=?, cache_read_tokens=?, cache_write_tokens=?,
                total_cost_usd=?, summary=?, ended_at=?
-           WHERE session_id=?""",
+           WHERE session_id=? AND (status = 'active' OR summary = ?)""",
         (body.status, body.input_tokens, body.output_tokens, body.cache_read_tokens,
-         body.cache_write_tokens, cost, body.summary, now, session_id),
+         body.cache_write_tokens, cost, body.summary, now, session_id, AUTO_CLOSED_SUMMARY),
     )
+    if claimed.rowcount == 0:
+        await db.rollback()
+        cursor = await db.execute(
+            "SELECT total_cost_usd FROM agent_sessions WHERE session_id = ?", (session_id,)
+        )
+        stored = await cursor.fetchone()
+        if not stored:
+            raise HTTPException(status_code=404, detail="Session not found")
+        return {
+            "ok": True,
+            "cost_usd": stored["total_cost_usd"],
+            "session_id": session_id,
+            "already_ended": True,
+        }
 
     # Update ticket metrics
     ticket_id = session["ticket_id"]
@@ -505,7 +534,7 @@ async def end_session(
         "cost_usd": cost,
     })
 
-    return {"ok": True, "cost_usd": cost, "session_id": session_id}
+    return {"ok": True, "cost_usd": cost, "session_id": session_id, "already_ended": False}
 
 
 @router.get("/sessions")
