@@ -362,6 +362,19 @@ API key resolution order:
 
 ---
 
+## Running the Tests
+
+```bash
+cd backend
+source venv/bin/activate
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+Each test gets its own temporary SQLite file, so your local database is never touched and no server needs to be running. The `board` fixture in `backend/tests/conftest.py` seeds rows directly and reads them back, so tests can check what was actually stored as well as the HTTP response.
+
+---
+
 ## Pull Request Guidelines
 
 - **Target branch:** `main`
