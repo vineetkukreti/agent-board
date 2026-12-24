@@ -327,6 +327,7 @@ Important variables:
 | `CORS_ORIGINS` | Comma-separated frontend origins allowed by the API. | `http://localhost:5174` |
 | `SESSION_SECRET` | Secret used for session-related security. Use a strong value in production. | `change-me` |
 | `GITHUB_WEBHOOK_SECRET` | Optional GitHub webhook signature secret. | `your_secret_here` |
+| `LOOP_REPEAT_THRESHOLD`, `AGENT_STEP_BUDGET` | When to flag a stuck agent. See [loop-detection.md](loop-detection.md). | `3`, `200` |
 
 The current app creates the first admin through `POST /api/v1/auth/setup` or the browser setup screen. The `ADMIN_USERNAME` and `ADMIN_PASSWORD` values in deployment config are placeholders for deployment workflows and should not be treated as a guaranteed local login unless your environment explicitly creates that user.
 

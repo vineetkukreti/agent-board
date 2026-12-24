@@ -76,6 +76,23 @@ def post_events(api_key: str, events: list[dict]) -> bool:
         return False
 
 
+def to_event(raw: dict) -> dict:
+    """Convert one buffer line (written by track_tools.sh) to the API format."""
+    return {
+        "session_id": raw.get("session_id", ""),
+        "tool_name": raw.get("tool", ""),
+        "file_path": raw.get("file_path") or None,
+        "command": raw.get("command") or None,
+        "lines_added": raw.get("lines_added", 0),
+        "lines_removed": raw.get("lines_removed", 0),
+        "is_error": raw.get("is_error", False),
+        "error_message": raw.get("error_msg") or None,
+        "input_hash": raw.get("input_hash") or None,
+        "tool_use_id": raw.get("tool_use_id") or None,
+        "source_agent_id": raw.get("agent_id") or None,
+    }
+
+
 def read_buffer() -> tuple[str, list[dict]]:
     """Read all lines from buffer. Returns (raw_content, parsed_events)."""
     if not BUFFER_FILE.exists():
@@ -90,18 +107,8 @@ def read_buffer() -> tuple[str, list[dict]]:
         for line in content.strip().splitlines():
             try:
                 raw = json.loads(line)
-                # Convert buffer format to API format
-                event = {
-                    "session_id": raw.get("session_id", ""),
-                    "tool_name": raw.get("tool", ""),
-                    "file_path": raw.get("file_path") or None,
-                    "command": raw.get("command") or None,
-                    "lines_added": raw.get("lines_added", 0),
-                    "lines_removed": raw.get("lines_removed", 0),
-                    "is_error": raw.get("is_error", False),
-                    "error_message": raw.get("error_msg") or None,
-                }
-                events.append(event)
+                if raw.get("tool"):  # older hooks also buffered SubagentStop, which has no tool
+                    events.append(to_event(raw))
             except json.JSONDecodeError:
                 continue
 

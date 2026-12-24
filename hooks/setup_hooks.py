@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-setup_hooks.py — Wire track_agent.sh into Claude Code's settings.json.
+setup_hooks.py — Wire the Agent Board hooks into Claude Code's settings.json.
 
 Reads ~/.claude/settings.json, merges the Agent-tracking hooks (PreToolUse,
-PostToolUse, SubagentStop), and writes it back.  Existing hooks are preserved.
+PostToolUse, SubagentStop) and the tool-call hooks (PostToolUse,
+PostToolUseFailure), and writes it back.  Existing hooks are preserved.
 
 Usage:
     python3 /home/vineet/Desktop/projects/agent-board/hooks/setup_hooks.py
@@ -38,6 +39,19 @@ HOOK_SCRIPT   = "/home/vineet/Desktop/projects/agent-board/hooks/track_agent.sh"
 # all three event types.
 HOOK_COMMAND = f"bash {HOOK_SCRIPT}"
 
+# Logs the tool calls an agent makes. Claude Code reports a failed call as
+# PostToolUseFailure, not PostToolUse, so both events are needed.
+TOOLS_HOOK_ENTRY = {
+    "matcher": "Edit|Write|Bash|Read|Grep|Glob",
+    "hooks": [
+        {
+            "type":    "command",
+            "command": f"bash {os.path.join(os.path.dirname(HOOK_SCRIPT), 'track_tools.sh')}",
+            "block_on_error": False,
+        }
+    ],
+}
+
 NEW_HOOKS: dict[str, list[dict]] = {
     "PreToolUse": [
         {
@@ -62,8 +76,10 @@ NEW_HOOKS: dict[str, list[dict]] = {
                     "block_on_error": False,
                 }
             ],
-        }
+        },
+        TOOLS_HOOK_ENTRY,
     ],
+    "PostToolUseFailure": [TOOLS_HOOK_ENTRY],
     "SubagentStop": [
         {
             "hooks": [
@@ -97,12 +113,18 @@ def backup_settings(path: Path) -> Path:
     return backup
 
 
-def hooks_already_present(existing_hooks: list[dict], command: str) -> bool:
-    """Return True if a hook with this exact command already exists in the list."""
+def hook_already_present(existing_hooks: list[dict], new_entry: dict) -> bool:
+    """Return True if the same command already runs for any of the same tools.
+
+    Adding it again would log those calls twice.
+    """
+    command = new_entry["hooks"][0]["command"]
+    new_tools = set(new_entry.get("matcher", "").split("|"))
     for entry in existing_hooks:
-        for h in entry.get("hooks", []):
-            if h.get("command") == command:
-                return True
+        matcher = entry.get("matcher") or ""
+        same_tools = matcher in ("", "*") or new_tools & {"", *matcher.split("|")}
+        if same_tools and any(h.get("command") == command for h in entry.get("hooks", [])):
+            return True
     return False
 
 
@@ -117,13 +139,15 @@ def merge_hooks(settings: dict) -> tuple[dict, list[str]]:
     for event_type, new_entries in NEW_HOOKS.items():
         existing = settings["hooks"].setdefault(event_type, [])
 
-        if hooks_already_present(existing, HOOK_COMMAND):
-            print(f"  {event_type}: already configured — skipping.")
-            continue
+        for entry in new_entries:
+            label = f"{event_type} ({entry.get('matcher', 'all')})"
+            if hook_already_present(existing, entry):
+                print(f"  {label}: already configured — skipping.")
+                continue
 
-        existing.extend(new_entries)
-        added.append(event_type)
-        print(f"  {event_type}: added Agent tracking hook.")
+            existing.append(entry)
+            added.append(label)
+            print(f"  {label}: added tracking hook.")
 
     return settings, added
 

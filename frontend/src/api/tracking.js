@@ -19,3 +19,8 @@ export async function getTicketTrace(ticketId) {
   const { data } = await axiosInstance.get(`/tracking/tickets/${ticketId}/trace`)
   return data
 }
+
+export async function getSessionAlerts() {
+  const { data } = await axiosInstance.get('/tracking/alerts')
+  return data.data
+}

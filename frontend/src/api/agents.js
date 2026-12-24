@@ -11,7 +11,7 @@ export async function getAgent(id) {
 }
 
 export async function registerAgent(agentData) {
-  const { data } = await axiosInstance.post('/agents', agentData)
+  const { data } = await axiosInstance.post('/agents/register', agentData)
   return data
 }
 

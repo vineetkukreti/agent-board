@@ -2,7 +2,7 @@ import { useState, useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Plus, ChevronDown, ChevronRight, X, AlertTriangle, User, GripVertical, Pencil, Trash2, Save, Check, GitPullRequest, ExternalLink, Clock, FolderOpen, Bot, Terminal, Zap, DollarSign, Layers, FileCode, BarChart3, GitBranch, ListOrdered } from 'lucide-react'
 import SimpleMarkdown from '../components/ui/SimpleMarkdown'
-import { useTicketMetrics, useTicketChanges, useTicketTrace } from '../hooks/useTracking'
+import { useTicketMetrics, useTicketChanges, useTicketTrace, useTicketAlerts } from '../hooks/useTracking'
 import clsx from 'clsx'
 import toast from 'react-hot-toast'
 import {
@@ -88,6 +88,29 @@ function PrBadge({ metadata }) {
   )
 }
 
+const ALERT_LABELS = { loop: 'Looping', step_budget: 'Over budget' }
+
+function AlertBadges({ ticketId }) {
+  return useTicketAlerts(ticketId).map((alert) => (
+    <span key={alert.id} title={`${alert.detail} (${alert.steps} calls)`}
+      className="flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0"
+      style={{ backgroundColor: 'rgba(245,158,11,0.2)', color: 'var(--warning)' }}>
+      <AlertTriangle size={10} />
+      {ALERT_LABELS[alert.kind] ?? alert.kind}
+    </span>
+  ))
+}
+
+function AlertDetails({ ticketId }) {
+  return useTicketAlerts(ticketId).map((alert) => (
+    <div key={alert.id} role="status" className="flex items-start gap-2 text-sm rounded-lg p-3"
+      style={{ backgroundColor: 'rgba(245,158,11,0.12)', color: 'var(--text-primary)' }}>
+      <AlertTriangle size={14} className="shrink-0 mt-0.5" style={{ color: 'var(--warning)' }} />
+      <span className="min-w-0 break-words">{alert.detail} ({alert.steps} calls)</span>
+    </div>
+  ))
+}
+
 function StatusDropdown({ ticket, onTransition }) {
   const [open, setOpen] = useState(false)
 
@@ -162,6 +185,7 @@ function TicketCardContent({ ticket, isDragging }) {
           </span>
         )}
         <PrBadge metadata={ticket.metadata} />
+        <AlertBadges ticketId={ticket.id} />
       </div>
 
       <p className="text-sm font-medium leading-snug line-clamp-2 mb-2"
@@ -1075,6 +1099,8 @@ function TicketDetailModal({ ticket: baseTicket, onClose, agents: allAgents }) {
             <>
               {activeTab === 'details' && (
               <>
+              <AlertDetails ticketId={ticket.id} />
+
               {/* Info grid */}
               <div className="grid grid-cols-2 gap-4">
                 <DetailRow label="Assignee">
