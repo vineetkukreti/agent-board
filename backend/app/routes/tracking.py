@@ -28,6 +28,8 @@ from pydantic import BaseModel
 from app.database import get_db
 from app.middleware.auth import require_auth
 from app.realtime import broadcast
+from app.services.activity_service import log_activity
+from app.services.webhook_service import enqueue_event
 
 router = APIRouter()
 
@@ -296,6 +298,17 @@ async def auto_register(
             (body.agent_name, display_name, body.model or "claude-sonnet-4-6", now, now),
         )
         agent_id = cursor.lastrowid
+        await log_activity(
+            db,
+            event_type="agent.created",
+            entity_type="agent",
+            entity_id=agent_id,
+            agent_id=agent_id,
+            project_id=None,
+            old_value=None,
+            new_value=body.agent_name,
+            summary=f"Agent '{display_name}' auto-registered",
+        )
 
     # Send heartbeat
     await db.execute(
@@ -328,6 +341,17 @@ async def auto_register(
                 (name, slug, description, project_metadata, now, now),
             )
             project_id = cursor.lastrowid
+            await log_activity(
+                db,
+                event_type="project.created",
+                entity_type="project",
+                entity_id=project_id,
+                agent_id=agent_id,
+                project_id=project_id,
+                old_value=None,
+                new_value=name,
+                summary=f"Project '{name}' auto-registered",
+            )
 
     # 2b. Smart sprint resolution — chain of strategies
     sprint_id = await _resolve_sprint_id(db, project_id, body.task_description, body.cwd, now)
@@ -363,6 +387,17 @@ async def auto_register(
             (title, description, project_id, agent_id, sprint_id, now, now),
         )
         ticket_id = cursor.lastrowid
+        await log_activity(
+            db,
+            event_type="ticket.created",
+            entity_type="ticket",
+            entity_id=ticket_id,
+            agent_id=agent_id,
+            project_id=project_id,
+            old_value=None,
+            new_value=title,
+            summary=f"Ticket '{title}' created by agent session",
+        )
 
     # 4. Create session
     session_id = body.session_id or f"{body.agent_name}-{int(datetime.now(timezone.utc).timestamp())}"
@@ -383,15 +418,17 @@ async def auto_register(
         row = await cursor.fetchone()
         db_session_id = row["id"] if row else None
 
-    await db.commit()
-
-    await broadcast("session.started", {
+    started = {
         "agent_id": agent_id,
         "agent_name": body.agent_name,
         "project_id": project_id,
         "ticket_id": ticket_id,
         "session_id": session_id,
-    })
+    }
+    await enqueue_event(db, "session.started", started)
+    await db.commit()
+
+    await broadcast("session.started", started)
 
     return {
         "agent_id": agent_id,
@@ -474,13 +511,29 @@ async def end_session(
 
         # Close ticket if session completed
         if body.status == "completed":
-            await db.execute(
+            cursor = await db.execute(
+                "SELECT title, status, project_id FROM tickets WHERE id = ?", (ticket_id,)
+            )
+            before = await cursor.fetchone()
+            cursor = await db.execute(
                 "UPDATE tickets SET status='done', close_summary=?, closed_at=?, updated_at=? WHERE id=? AND status != 'done'",
                 (body.summary or "Completed by agent", now, now, ticket_id),
             )
+            if cursor.rowcount:
+                await log_activity(
+                    db,
+                    event_type="ticket.done",
+                    entity_type="ticket",
+                    entity_id=ticket_id,
+                    agent_id=session["agent_id"],
+                    project_id=before["project_id"],
+                    old_value=before["status"],
+                    new_value="done",
+                    summary=f"Ticket #{ticket_id} '{before['title']}' moved to done: agent session completed",
+                )
 
             # Auto-complete sprint if all tickets are done
-            cursor = await db.execute("SELECT sprint_id FROM tickets WHERE id = ?", (ticket_id,))
+            cursor = await db.execute("SELECT sprint_id, project_id FROM tickets WHERE id = ?", (ticket_id,))
             t_row = await cursor.fetchone()
             if t_row and t_row["sprint_id"]:
                 s_id = t_row["sprint_id"]
@@ -490,20 +543,34 @@ async def end_session(
                 )
                 r = await cursor.fetchone()
                 if r and r["remaining"] == 0:
-                    await db.execute(
+                    cursor = await db.execute(
                         "UPDATE sprints SET status = 'completed', updated_at = ? WHERE id = ? AND status = 'active'",
                         (now, s_id),
                     )
+                    if cursor.rowcount:
+                        await log_activity(
+                            db,
+                            event_type="sprint.completed",
+                            entity_type="sprint",
+                            entity_id=s_id,
+                            agent_id=None,
+                            project_id=t_row["project_id"],
+                            old_value="active",
+                            new_value="completed",
+                            summary=f"Sprint #{s_id} completed: all tickets closed",
+                        )
 
-    await db.commit()
-
-    await broadcast("session.ended", {
+    ended = {
         "session_id": session_id,
         "agent_id": session["agent_id"],
         "ticket_id": ticket_id,
         "status": body.status,
         "cost_usd": cost,
-    })
+    }
+    await enqueue_event(db, "session.ended", ended)
+    await db.commit()
+
+    await broadcast("session.ended", ended)
 
     return {"ok": True, "cost_usd": cost, "session_id": session_id}
 
