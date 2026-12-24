@@ -607,6 +607,14 @@ lsof -i :8001
 curl http://localhost:8001/api/health
 ```
 
+### A ticket will not move
+
+The board rejects moves that skip a step, such as `todo` straight to `done`, and `done` and `cancelled` tickets cannot be reopened. The error message lists the moves that are allowed. A bulk move changes nothing if any selected ticket cannot make it.
+
+If the message says someone else changed the ticket, reload it and try again.
+
+The full table is in [CONTRIBUTING.md](../CONTRIBUTING.md#ticket-state-machine).
+
 ### Frontend is not reachable
 
 ```bash
