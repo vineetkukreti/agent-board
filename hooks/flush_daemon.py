@@ -143,6 +143,8 @@ def mark_stale_agents() -> None:
         )
         if c.rowcount > 0:
             log(f"Marked {c.rowcount} stale agents as offline")
+        # The backend recognises this exact summary (AUTO_CLOSED_SUMMARY in
+        # routes/tracking.py) and still accepts the agent's real end report later.
         c2 = db.execute(
             "UPDATE agent_sessions SET status = 'completed', ended_at = datetime('now'), "
             "summary = 'Auto-closed: orphaned session' "
