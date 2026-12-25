@@ -369,6 +369,27 @@ Install hooks manually:
 python3 hooks/setup_hooks.py
 ```
 
+This installs `hooks/track_agent.sh`, which turns each Agent call into a ticket:
+
+| Event | What happens |
+| --- | --- |
+| `PreToolUse` | Creates a ticket in the project named after the working directory (and the project, if it is new), then starts it. |
+| `PostToolUse` | Marks the ticket done and saves the start of the agent's answer as its summary. For a background agent, the ticket stays open. |
+| `SubagentStop` | Marks a background agent's ticket done. |
+
+`track_agent.sh` reads these environment variables:
+
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| `AGENT_BOARD_API` | API base URL. | `http://localhost:8001/api/v1` |
+| `AGENT_BOARD_API_KEY` | Agent API key. | the `arjun` entry in `tools/agent_keys.json` |
+| `AGENT_BOARD_HOOK_LOG` | Log file. | `/tmp/agent-board-hooks.log` |
+| `AGENT_BOARD_TICKET_STORE` | Links running agents to their tickets. | `/tmp/agent-board-ticket-store.json` |
+
+If `track_tools.sh` is also installed for `Agent` calls, it creates the tickets, and `track_agent.sh` doesn't create a second one.
+
+**Limit.** If an agent call fails or is interrupted, Claude Code may not send `PostToolUse`. The ticket then stays in progress, and you have to close it yourself.
+
 Start the full tracking stack:
 
 ```bash
