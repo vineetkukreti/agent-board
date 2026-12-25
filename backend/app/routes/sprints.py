@@ -22,8 +22,9 @@ from pydantic import BaseModel
 
 import aiosqlite
 from app.database import get_db
-from app.middleware.auth import get_current_admin, require_auth
+from app.middleware.auth import require_admin, require_auth
 from app.services.activity_service import log_activity
+from app.services.deletion_service import delete_sprints, delete_tickets
 
 router = APIRouter()
 
@@ -163,7 +164,7 @@ class BulkDelete(BaseModel):
 async def bulk_delete(
     body: BulkDelete,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    admin: dict = Depends(require_admin),
 ):
     if not body.sprint_ids:
         raise HTTPException(status_code=422, detail="sprint_ids cannot be empty")
@@ -185,30 +186,11 @@ async def bulk_delete(
     )
     ticket_ids = [r["id"] for r in await cursor.fetchall()]
 
-    if ticket_ids:
-        t_ph = ",".join("?" * len(ticket_ids))
-        # Delete ticket children: comments, blockers, ticket_metrics, sessions, tool_usage
-        await db.execute(f"DELETE FROM comments WHERE ticket_id IN ({t_ph})", ticket_ids)
-        await db.execute(f"DELETE FROM blockers WHERE ticket_id IN ({t_ph})", ticket_ids)
-        await db.execute(f"DELETE FROM ticket_metrics WHERE ticket_id IN ({t_ph})", ticket_ids)
-        await db.execute(f"DELETE FROM tool_usage_log WHERE ticket_id IN ({t_ph})", ticket_ids)
-        await db.execute(f"DELETE FROM agent_sessions WHERE ticket_id IN ({t_ph})", ticket_ids)
-        await db.execute(f"DELETE FROM tickets WHERE id IN ({t_ph})", ticket_ids)
-
-    # Delete activity logs for these sprints
-    await db.execute(
-        f"DELETE FROM activity_log WHERE entity_type = 'sprint' AND entity_id IN ({placeholders})",
-        body.sprint_ids,
-    )
-
-    # Delete the sprints
-    await db.execute(
-        f"DELETE FROM sprints WHERE id IN ({placeholders})",
-        body.sprint_ids,
-    )
+    tickets_deleted = await delete_tickets(db, admin, ticket_ids)
+    deleted = await delete_sprints(db, admin, body.sprint_ids)
     await db.commit()
 
-    return {"deleted": len(body.sprint_ids), "tickets_deleted": len(ticket_ids)}
+    return {"deleted": deleted, "tickets_deleted": tickets_deleted}
 
 
 @router.get("/{sprint_id}")
@@ -278,7 +260,7 @@ async def update_sprint(
 async def delete_sprint(
     sprint_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(get_current_admin),
+    admin: dict = Depends(require_admin),
 ):
     cursor = await db.execute("SELECT id, status FROM sprints WHERE id = ?", (sprint_id,))
     sprint = await cursor.fetchone()
@@ -288,7 +270,7 @@ async def delete_sprint(
     if sprint["status"] == "active":
         raise HTTPException(status_code=422, detail="Cannot delete an active sprint")
 
-    await db.execute("DELETE FROM sprints WHERE id = ?", (sprint_id,))
+    await delete_sprints(db, admin, [sprint_id])
     await db.commit()
 
 

@@ -13,7 +13,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from app.database import get_db
-from app.middleware.auth import require_auth
+from app.middleware.auth import require_admin, require_auth
+from app.services.deletion_service import log_deletion
 
 router = APIRouter()
 
@@ -105,9 +106,11 @@ async def update_webhook(
 async def delete_webhook(
     webhook_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    admin: dict = Depends(require_admin),
 ):
-    await db.execute("DELETE FROM webhooks WHERE id = ?", (webhook_id,))
+    cursor = await db.execute("DELETE FROM webhooks WHERE id = ?", (webhook_id,))
+    if cursor.rowcount:
+        await log_deletion(db, admin, "webhook", webhook_id)
     await db.commit()
 
 

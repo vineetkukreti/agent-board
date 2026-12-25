@@ -233,11 +233,12 @@ Foreign key cascades: deleting a project cascades to its tickets, sprints, and s
    ```
 
 3. **Auth** — Add the right dependency:
-   - `Depends(get_current_admin)` for admin-only endpoints
+   - `Depends(require_admin)` for admin-only endpoints, including everything that deletes data
+   - `Depends(get_current_admin)` for any signed-in human. It does **not** check the role, so leads and viewers pass too
    - `Depends(get_current_agent)` for agent-authenticated endpoints
    - `Depends(require_auth)` if either works
 
-4. **Log to activity** — For any mutation that changes entity state, insert a row into `activity_log`.
+4. **Log to activity** — For any mutation that changes entity state, insert a row into `activity_log`. For deletes, use `app/services/deletion_service.py`, and never delete `activity_log` rows. Add the route to `DELETE_ROUTES` in `backend/tests/test_delete_routes.py`; the tests fail until you do.
 
 5. **Verify in Swagger** — http://localhost:8001/docs auto-generates from your docstrings.
 
@@ -359,6 +360,19 @@ API key resolution order:
 1. Explicit `api_key=` argument
 2. `AGENT_BOARD_API_KEY` environment variable
 3. Entry in `tools/agent_keys.json` keyed by agent name
+
+---
+
+## Running the Tests
+
+```bash
+cd backend
+source venv/bin/activate
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+Each test gets its own temporary SQLite file, so your local board is never touched and no server needs to be running.
 
 ---
 

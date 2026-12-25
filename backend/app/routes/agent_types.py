@@ -19,7 +19,8 @@ from pydantic import BaseModel
 
 import aiosqlite
 from app.database import get_db
-from app.middleware.auth import get_current_admin
+from app.middleware.auth import get_current_admin, require_admin
+from app.services.deletion_service import log_deletion
 
 router = APIRouter()
 
@@ -154,10 +155,11 @@ async def update_agent_type(
 async def delete_agent_type(
     type_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(get_current_admin),
+    admin: dict = Depends(require_admin),
 ):
-    cursor = await db.execute("SELECT id FROM agent_types WHERE id = ?", (type_id,))
-    if await cursor.fetchone() is None:
+    cursor = await db.execute("SELECT name FROM agent_types WHERE id = ?", (type_id,))
+    agent_type = await cursor.fetchone()
+    if agent_type is None:
         raise HTTPException(status_code=404, detail="Agent type not found")
 
     # Check for dependent agents
@@ -172,4 +174,5 @@ async def delete_agent_type(
         )
 
     await db.execute("DELETE FROM agent_types WHERE id = ?", (type_id,))
+    await log_deletion(db, admin, "agent_type", type_id, agent_type["name"])
     await db.commit()
