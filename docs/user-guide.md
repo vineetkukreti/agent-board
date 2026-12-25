@@ -323,6 +323,7 @@ Important variables:
 
 | Variable | Purpose | Example |
 | --- | --- | --- |
+| `BIND_HOST` | Address the API listens on. Defaults to `127.0.0.1`, or `0.0.0.0` on Render. | `127.0.0.1` |
 | `DB_PATH` | SQLite database path. Relative paths resolve under `backend/`. | `./data/agent-board.db` |
 | `CORS_ORIGINS` | Comma-separated frontend origins allowed by the API. | `http://localhost:5174` |
 | `SESSION_SECRET` | Secret used for session-related security. Use a strong value in production. | `change-me` |
@@ -366,6 +367,7 @@ Agent/tool event
 Install hooks manually:
 
 ```bash
+python3 tools/hook_key.py       # once, with the backend running
 python3 hooks/setup_hooks.py
 ```
 

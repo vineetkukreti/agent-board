@@ -23,35 +23,20 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+
+from hook_key import MISSING_KEY_HELP, load_hook_key
+
 BUFFER_FILE = Path("/tmp/agent-board-tool-buffer.jsonl")
 PID_FILE = Path("/tmp/agent-board-flush-daemon.pid")
 LOG_FILE = Path("/tmp/agent-board-flush-daemon.log")
 API_BASE = "http://localhost:8001/api/v1"
-# Permanent API key — survives server restarts
-HOOK_API_KEY = "MM43kZ6ho5cjbSNprP9vjkj8vxgbCpFciWi-og7w0X4"
 INTERVAL = 5  # seconds
 
 
 def log(msg: str) -> None:
     ts = time.strftime("%H:%M:%S")
     print(f"[{ts}] {msg}", flush=True)
-
-
-def get_token() -> str | None:
-    """Login as admin and return token."""
-    try:
-        data = json.dumps({"username": "admin", "password": "admin"}).encode()
-        req = urllib.request.Request(
-            f"{API_BASE}/auth/login",
-            data=data,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            return json.loads(resp.read().decode()).get("token")
-    except Exception as e:
-        log(f"Login failed: {e}")
-        return None
 
 
 def post_events(api_key: str, events: list[dict]) -> bool:
@@ -156,20 +141,32 @@ def mark_stale_agents() -> None:
         log(f"Staleness check error: {e}")
 
 
+def flush_once(api_key: str) -> None:
+    """Send whatever is buffered; keep it for the next attempt if that fails."""
+    raw_content, events = read_buffer()
+    if not events:
+        return
+    if post_events(api_key, events):
+        clear_buffer(raw_content)
+        log(f"Flushed {len(events)} tool events")
+    else:
+        log(f"Failed to flush {len(events)} events — will retry")
+
+
 def run_loop():
     """Main flush loop."""
-    log(f"Flush daemon started (interval={INTERVAL}s, using permanent API key)")
+    log(f"Flush daemon started (interval={INTERVAL}s)")
     staleness_counter = 0
+    key_missing = False
 
     while True:
         try:
-            raw_content, events = read_buffer()
-            if events:
-                if post_events(HOOK_API_KEY, events):
-                    clear_buffer(raw_content)
-                    log(f"Flushed {len(events)} tool events")
-                else:
-                    log(f"Failed to flush {len(events)} events — will retry")
+            api_key = load_hook_key()
+            if api_key:
+                flush_once(api_key)
+            elif not key_missing:
+                log(f"{MISSING_KEY_HELP} (events stay buffered until then)")
+            key_missing = api_key is None
 
             # Periodically mark stale agents as offline
             staleness_counter += INTERVAL

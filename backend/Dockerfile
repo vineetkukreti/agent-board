@@ -11,6 +11,8 @@ COPY . .
 
 RUN mkdir -p /app/data
 
+# Reachable from outside the container; docker-compose.yml limits it to this machine.
+ENV BIND_HOST=0.0.0.0
 EXPOSE 8001
 
 CMD ["python", "run.py"]

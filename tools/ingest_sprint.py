@@ -22,9 +22,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from hook_key import MISSING_KEY_HELP, load_hook_key
+
 API = "http://localhost:8001/api/v1"
-# Permanent hook API key
-API_KEY = "MM43kZ6ho5cjbSNprP9vjkj8vxgbCpFciWi-og7w0X4"
 
 PRIORITY_MAP = {"p0": "p0", "p1": "p1", "p2": "p2", "p3": "p3"}
 SIZE_TO_PRIORITY = {"tiny": "p3", "s": "p2", "m": "p1", "l": "p0", "xl": "p0"}
@@ -36,7 +38,7 @@ def api(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
     data = json.dumps(body).encode() if body else None
     req = urllib.request.Request(
         url, data=data,
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"},
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {load_hook_key() or ''}"},
         method=method,
     )
     try:
@@ -300,6 +302,9 @@ def main():
         for t in sprint_data["tickets"]:
             print(f"  [{t['priority']}] {t['external_id']:10s} {t['title'][:50]:50s} → {t['assignee_name']}")
         return
+
+    if load_hook_key() is None:
+        sys.exit(MISSING_KEY_HELP)
 
     # Resolve project
     project_path = args.project or str(Path(filepath).parent)

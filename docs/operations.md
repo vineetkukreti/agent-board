@@ -183,7 +183,29 @@ python3 hooks/setup_hooks.py
 
 # Check hook logs
 cat /tmp/agent-board-hooks.log
+
+# Check that a hook API key is configured
+python3 tools/hook_key.py --check
 ```
+
+### Hook API key
+
+`track_tools.sh`, the flush daemon, the agent watcher and `ingest_sprint.py` share one API key. With the backend running, issue it with:
+
+```bash
+python3 tools/hook_key.py --admin-user <your admin>
+```
+
+It asks for the admin password (or reads `BOARD_ADMIN_PASS`) and saves the key to `~/.config/agent-board/hook_key`, readable only by you. Run it again to replace the key: the old one stops working at once, and nothing needs restarting.
+
+| Variable | Purpose |
+|----------|---------|
+| `AGENT_BOARD_HOOK_KEY` | The key itself. Overrides the file. |
+| `AGENT_BOARD_HOOK_KEY_FILE` | Use a different file. |
+
+Without a key, tool calls stay in the buffer and are sent once a key exists. Agent starts and stops are not recorded.
+
+**Upgrading:** older versions had this key in the source code, so it is public. The API now refuses it with `This key was published in the repository and is revoked`. After upgrading, restart the stack and run the command above once.
 
 ### Agent API keys
 
@@ -199,11 +221,16 @@ developers can see the expected shape:
 Real values are generated locally when agents are registered and must not be
 committed. The file is listed in `.gitignore`; if you generate real keys, keep
 them on your machine only. To refresh local keys, start the backend and run the
-agent seeding or registration tools, for example:
+agent seeding or registration tools. They need your admin password, for example:
 
 ```bash
+read -rs BOARD_ADMIN_PASS && export BOARD_ADMIN_PASS
 python3 tools/seed_agents.py
 ```
+
+### Can't reach the API from another machine
+
+The backend listens on `127.0.0.1` only, because some read endpoints, including tickets, need no login. To accept other machines on a network you trust, set `BIND_HOST=0.0.0.0` in `backend/.env` and restart. For Docker Compose, remove `127.0.0.1:` from the `ports` entries in `docker-compose.yml`. On Render the backend listens on all interfaces automatically.
 
 ### Flush daemon not sending events
 

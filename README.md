@@ -102,11 +102,14 @@ You spawn an agent via Claude Code
   → when the agent finishes, the ticket is marked done
 ```
 
-To install the hooks:
+To install the hooks, start the backend, create your admin account, then run:
 
 ```bash
+python3 tools/hook_key.py      # issue the hooks' API key (asks for your admin password)
 python3 hooks/setup_hooks.py
 ```
+
+The key is saved to `~/.config/agent-board/hook_key`, outside the repository. See [Hook API key](docs/operations.md#hook-api-key).
 
 ---
 

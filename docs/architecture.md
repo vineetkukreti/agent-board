@@ -30,6 +30,13 @@ agent-name-to-key mapping. Real API keys are local runtime data, are ignored by
 keys, they should run the local registration or seed tools against their own
 database.
 
+The key shared by the hooks, flush daemon, watcher and sprint ingest lives
+outside the repository; see [Hook API key](operations.md#hook-api-key).
+`REVOKED_KEY_HASHES` in `backend/app/middleware/auth.py` lists digests of
+credentials that were once committed. The API refuses them whatever the
+database says. If a key is ever pushed, issue a new one and add its SHA-256
+digest there.
+
 ## Frontend
 
 The frontend app shell is split into three clear layers:

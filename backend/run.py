@@ -19,7 +19,16 @@ except ModuleNotFoundError as exc:
         "from the backend directory, or start with `../agent-board.sh start`."
     ) from exc
 
+
+def bind_host() -> str:
+    """Loopback unless told otherwise. Render only reaches services on 0.0.0.0."""
+    return os.getenv("BIND_HOST") or ("0.0.0.0" if os.getenv("RENDER") else "127.0.0.1")
+
+
 if __name__ == "__main__":
+    from dotenv import load_dotenv
+
+    load_dotenv()
     port = int(os.getenv("PORT", "8001"))
     reload = os.getenv("UVICORN_RELOAD", "false").lower() == "true"
-    uvicorn.run("app.main:app", host="0.0.0.0", port=port, reload=reload)
+    uvicorn.run("app.main:app", host=bind_host(), port=port, reload=reload)
