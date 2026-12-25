@@ -51,7 +51,9 @@ agent-board/
 │   ├── agent_cli.py          # CLI for manual ticket operations
 │   ├── agent_watcher.py      # Auto-detects and registers Claude Code agents
 │   ├── ingest_sprint.py      # Parses SPRINT_*.md files → tickets
-│   └── agent_keys.json       # Stored agent API keys (gitignored in prod)
+│   ├── hook_key.py           # Issues and loads the hooks' API key
+│   ├── secret_scan.py        # Fails if a tracked file contains a credential
+│   └── agent_keys.json       # Placeholders only; never commit real keys
 │
 ├── hooks/           # Claude Code event hooks
 │   ├── track_agent.sh        # Auto-creates tickets when agents are spawned
@@ -359,6 +361,31 @@ API key resolution order:
 1. Explicit `api_key=` argument
 2. `AGENT_BOARD_API_KEY` environment variable
 3. Entry in `tools/agent_keys.json` keyed by agent name
+
+---
+
+## Running the Tests
+
+```bash
+cd backend
+source venv/bin/activate
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+Each test gets its own temporary SQLite file and key file, so your local board and keys are never touched and no server needs to be running.
+
+---
+
+## Keeping Secrets Out of Git
+
+Read credentials from the environment or from a file outside the repository. To check every commit automatically, enable the hook once per clone:
+
+```bash
+pip install pre-commit && pre-commit install
+```
+
+It runs `tools/secret_scan.py` on staged files, and the test suite runs it on the whole repository. If it flags something harmless, add `secret-scan: allow` in a comment on that line.
 
 ---
 

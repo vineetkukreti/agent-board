@@ -61,4 +61,4 @@ python3 tools/agent_cli.py my-tickets --agent your-name
 ```
 
 ### Dashboard
-View the board at http://localhost:5174 (login: admin/admin)
+View the board at http://localhost:5174 and sign in with your admin account.

@@ -17,7 +17,12 @@ cd backend && source venv/bin/activate && python run.py
 
 # Client
 cd frontend && npm run dev
+
+# Backend tests
+cd backend && pip install -r requirements-dev.txt && python -m pytest
 ```
+
+Never write an API key or password into a tracked file. `python3 tools/secret_scan.py` checks, and the tests run it.
 
 ## API
 
@@ -103,6 +108,6 @@ python3 tools/agent_cli.py my-tickets --agent your-name
 ```
 
 ### Dashboard
-View the board at http://localhost:5174 (login: admin/admin)
+View the board at http://localhost:5174 and sign in with your admin account.
 
 <!-- AGENT-BOARD-TRACKING-END -->
