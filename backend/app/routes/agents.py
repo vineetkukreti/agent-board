@@ -20,12 +20,13 @@ import aiosqlite
 from app.database import get_db
 from app.middleware.auth import (
     generate_api_key,
-    get_current_admin,
     get_current_agent,
     hash_api_key,
+    require_admin,
     require_auth,
 )
 from app.services.activity_service import log_activity
+from app.services.deletion_service import log_deletion
 
 router = APIRouter()
 
@@ -450,12 +451,20 @@ class BulkDeleteAgents(BaseModel):
 async def bulk_delete_agents(
     body: BulkDeleteAgents,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    admin: dict = Depends(require_admin),
 ):
     if not body.agent_ids:
         raise HTTPException(status_code=422, detail="agent_ids cannot be empty")
 
     placeholders = ",".join("?" * len(body.agent_ids))
+
+    cursor = await db.execute(
+        f"SELECT id, display_name FROM agents WHERE id IN ({placeholders}) ORDER BY id",
+        body.agent_ids,
+    )
+    agents = await cursor.fetchall()
+    for a in agents:
+        await log_deletion(db, admin, "agent", a["id"], a["display_name"])
 
     # Cascade: delete agent's children
     await db.execute(f"DELETE FROM comments WHERE author_id IN ({placeholders})", body.agent_ids)
@@ -466,16 +475,12 @@ async def bulk_delete_agents(
     await db.execute(f"UPDATE tickets SET assignee_id = NULL WHERE assignee_id IN ({placeholders})", body.agent_ids)
     await db.execute(f"UPDATE tickets SET reporter_id = NULL WHERE reporter_id IN ({placeholders})", body.agent_ids)
     await db.execute(
-        f"DELETE FROM activity_log WHERE entity_type = 'agent' AND entity_id IN ({placeholders})",
-        body.agent_ids,
-    )
-    await db.execute(
         f"DELETE FROM agents WHERE id IN ({placeholders})",
         body.agent_ids,
     )
     await db.commit()
 
-    return {"deleted": len(body.agent_ids)}
+    return {"deleted": len(agents)}
 
 
 @router.post("/{agent_id}/heartbeat")

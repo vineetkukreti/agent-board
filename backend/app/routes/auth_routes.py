@@ -34,6 +34,7 @@ from app.middleware.auth import (
     update_sessions_for_user,
     verify_password,
 )
+from app.services.deletion_service import log_deletion
 
 router = APIRouter()
 _bearer = HTTPBearer(auto_error=False)
@@ -315,6 +316,7 @@ async def delete_user(
         raise HTTPException(status_code=404, detail="User not found.")
 
     await db.execute("DELETE FROM admin_users WHERE id = ?", (user_id,))
+    await log_deletion(db, current, "user", user_id)
     await db.commit()
 
     # Invalidate any sessions for the deleted user

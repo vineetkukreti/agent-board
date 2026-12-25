@@ -20,8 +20,9 @@ from pydantic import BaseModel
 
 import aiosqlite
 from app.database import get_db
-from app.middleware.auth import get_current_admin, require_auth
+from app.middleware.auth import require_admin, require_auth
 from app.services.activity_service import log_activity
+from app.services.deletion_service import delete_sprints, delete_tickets, log_deletion
 
 router = APIRouter()
 
@@ -205,13 +206,13 @@ async def update_project(
 async def delete_project(
     project_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(get_current_admin),
+    admin: dict = Depends(require_admin),
 ):
     cursor = await db.execute("SELECT id FROM projects WHERE id = ?", (project_id,))
     if await cursor.fetchone() is None:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    await _cascade_delete_project(db, project_id)
+    await _cascade_delete_project(db, admin, project_id)
     await db.commit()
 
 
@@ -223,49 +224,34 @@ class BulkDeleteRequest(BaseModel):
 async def bulk_delete_projects(
     body: BulkDeleteRequest,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(get_current_admin),
+    admin: dict = Depends(require_admin),
 ):
     if not body.ids:
         raise HTTPException(status_code=422, detail="ids list must not be empty")
 
     for pid in body.ids:
-        await _cascade_delete_project(db, pid)
+        await _cascade_delete_project(db, admin, pid)
     await db.commit()
 
 
-async def _cascade_delete_project(db: aiosqlite.Connection, project_id: int):
-    """Cascade-delete a project and all related data."""
-    # Collect ticket ids for this project
-    cursor = await db.execute(
-        "SELECT id FROM tickets WHERE project_id = ?", (project_id,)
-    )
-    ticket_ids = [r["id"] for r in await cursor.fetchall()]
+async def _cascade_delete_project(db: aiosqlite.Connection, admin: dict, project_id: int):
+    """Delete a project and its data; its activity stays, with project_id NULL."""
+    cursor = await db.execute("SELECT name FROM projects WHERE id = ?", (project_id,))
+    project = await cursor.fetchone()
+    if project is None:
+        return
 
-    if ticket_ids:
-        placeholders = ",".join("?" * len(ticket_ids))
-        # Delete from tables that reference tickets but use SET NULL
-        await db.execute(
-            f"DELETE FROM tool_usage_log WHERE ticket_id IN ({placeholders})",
-            ticket_ids,
-        )
-        await db.execute(
-            f"DELETE FROM agent_sessions WHERE ticket_id IN ({placeholders})",
-            ticket_ids,
-        )
+    cursor = await db.execute("SELECT id FROM tickets WHERE project_id = ?", (project_id,))
+    await delete_tickets(db, admin, [r["id"] for r in await cursor.fetchall()])
+    cursor = await db.execute("SELECT id FROM sprints WHERE project_id = ?", (project_id,))
+    await delete_sprints(db, admin, [r["id"] for r in await cursor.fetchall()])
 
-    # Delete from tables that reference project_id with SET NULL
-    await db.execute(
-        "DELETE FROM activity_log WHERE project_id = ?", (project_id,)
-    )
-    await db.execute(
-        "DELETE FROM agent_sessions WHERE project_id = ?", (project_id,)
-    )
-    await db.execute(
-        "DELETE FROM standup_entries WHERE project_id = ?", (project_id,)
-    )
+    # These reference project_id with SET NULL, so no cascade removes them
+    await db.execute("DELETE FROM agent_sessions WHERE project_id = ?", (project_id,))
+    await db.execute("DELETE FROM standup_entries WHERE project_id = ?", (project_id,))
 
-    # FK cascades handle: sprints, tickets, comments, blockers, ticket_metrics
     await db.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+    await log_deletion(db, admin, "project", project_id, project["name"])
 
 
 @router.get("/{project_id}/stats")

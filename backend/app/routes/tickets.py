@@ -26,6 +26,7 @@ Blockers:
 Bulk:
   POST /bulk/assign
   POST /bulk/status
+  POST /bulk/delete             — admin only
 """
 
 from __future__ import annotations
@@ -37,8 +38,9 @@ from pydantic import BaseModel
 
 import aiosqlite
 from app.database import get_db
-from app.middleware.auth import get_current_admin, require_auth
+from app.middleware.auth import require_admin, require_auth
 from app.services.activity_service import log_activity
+from app.services.deletion_service import delete_tickets
 
 router = APIRouter()
 
@@ -408,20 +410,10 @@ async def update_ticket(
 async def delete_ticket(
     ticket_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(get_current_admin),
+    admin: dict = Depends(require_admin),
 ):
-    cursor = await db.execute("SELECT id FROM tickets WHERE id = ?", (ticket_id,))
-    if await cursor.fetchone() is None:
+    if not await delete_tickets(db, admin, [ticket_id]):
         raise HTTPException(status_code=404, detail="Ticket not found")
-
-    # Cascade delete children
-    await db.execute("DELETE FROM comments WHERE ticket_id = ?", (ticket_id,))
-    await db.execute("DELETE FROM blockers WHERE ticket_id = ?", (ticket_id,))
-    await db.execute("DELETE FROM ticket_metrics WHERE ticket_id = ?", (ticket_id,))
-    await db.execute("DELETE FROM tool_usage_log WHERE ticket_id = ?", (ticket_id,))
-    await db.execute("DELETE FROM agent_sessions WHERE ticket_id = ?", (ticket_id,))
-    await db.execute("DELETE FROM activity_log WHERE entity_type = 'ticket' AND entity_id = ?", (ticket_id,))
-    await db.execute("DELETE FROM tickets WHERE id = ?", (ticket_id,))
     await db.commit()
 
 
@@ -792,27 +784,12 @@ class BulkDelete(BaseModel):
 async def bulk_delete(
     body: BulkDelete,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    admin: dict = Depends(require_admin),
 ):
     if not body.ticket_ids:
         raise HTTPException(status_code=422, detail="ticket_ids cannot be empty")
 
-    placeholders = ",".join("?" * len(body.ticket_ids))
-
-    # Cascade: delete children first
-    await db.execute(f"DELETE FROM comments WHERE ticket_id IN ({placeholders})", body.ticket_ids)
-    await db.execute(f"DELETE FROM blockers WHERE ticket_id IN ({placeholders})", body.ticket_ids)
-    await db.execute(f"DELETE FROM ticket_metrics WHERE ticket_id IN ({placeholders})", body.ticket_ids)
-    await db.execute(f"DELETE FROM tool_usage_log WHERE ticket_id IN ({placeholders})", body.ticket_ids)
-    await db.execute(f"DELETE FROM agent_sessions WHERE ticket_id IN ({placeholders})", body.ticket_ids)
-    await db.execute(
-        f"DELETE FROM activity_log WHERE entity_type = 'ticket' AND entity_id IN ({placeholders})",
-        body.ticket_ids,
-    )
-    await db.execute(
-        f"DELETE FROM tickets WHERE id IN ({placeholders})",
-        body.ticket_ids,
-    )
+    deleted = await delete_tickets(db, admin, body.ticket_ids)
     await db.commit()
 
-    return {"deleted": len(body.ticket_ids)}
+    return {"deleted": deleted}

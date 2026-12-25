@@ -21,7 +21,8 @@ from pydantic import BaseModel
 
 import aiosqlite
 from app.database import get_db
-from app.middleware.auth import get_current_admin
+from app.middleware.auth import get_current_admin, require_admin
+from app.services.deletion_service import log_deletion
 
 router = APIRouter()
 
@@ -169,14 +170,16 @@ async def update_team(
 async def delete_team(
     team_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(get_current_admin),
+    admin: dict = Depends(require_admin),
 ):
-    cursor = await db.execute("SELECT id FROM teams WHERE id = ?", (team_id,))
-    if await cursor.fetchone() is None:
+    cursor = await db.execute("SELECT name FROM teams WHERE id = ?", (team_id,))
+    team = await cursor.fetchone()
+    if team is None:
         raise HTTPException(status_code=404, detail="Team not found")
 
     await db.execute("UPDATE agents SET team_id = NULL WHERE team_id = ?", (team_id,))
     await db.execute("DELETE FROM teams WHERE id = ?", (team_id,))
+    await log_deletion(db, admin, "team", team_id, team["name"])
     await db.commit()
 
 
@@ -188,12 +191,19 @@ class BulkDeleteTeams(BaseModel):
 async def bulk_delete_teams(
     body: BulkDeleteTeams,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(get_current_admin),
+    admin: dict = Depends(require_admin),
 ):
     if not body.team_ids:
         raise HTTPException(status_code=422, detail="team_ids cannot be empty")
 
     placeholders = ",".join("?" * len(body.team_ids))
+    cursor = await db.execute(
+        f"SELECT id, name FROM teams WHERE id IN ({placeholders}) ORDER BY id", body.team_ids
+    )
+    teams = await cursor.fetchall()
+    for t in teams:
+        await log_deletion(db, admin, "team", t["id"], t["name"])
+
     await db.execute(
         f"UPDATE agents SET team_id = NULL WHERE team_id IN ({placeholders})",
         body.team_ids,
@@ -203,7 +213,7 @@ async def bulk_delete_teams(
         body.team_ids,
     )
     await db.commit()
-    return {"deleted": len(body.team_ids)}
+    return {"deleted": len(teams)}
 
 
 @router.get("/{team_id}/members")
