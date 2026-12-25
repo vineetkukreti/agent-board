@@ -14,10 +14,14 @@ set -uo pipefail
 LOG="/tmp/agent-board-hooks.log"
 BUFFER="/tmp/agent-board-tool-buffer.jsonl"
 API="http://localhost:8001/api/v1"
-KEYS_FILE="/home/vineet/Desktop/projects/agent-board/tools/agent_keys.json"
 SESSION_STORE="/tmp/agent-board-session-store.json"
-# Permanent API key — survives server restarts (no session tokens!)
-HOOK_API_KEY="MM43kZ6ho5cjbSNprP9vjkj8vxgbCpFciWi-og7w0X4"
+# API key: environment first, then a private file outside the repository.
+# Same lookup as tools/hook_key.py, which also issues the key.
+HOOK_API_KEY="${AGENT_BOARD_HOOK_KEY:-}"
+HOOK_KEY_FILE="${AGENT_BOARD_HOOK_KEY_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-board/hook_key}"
+if [[ -z "$HOOK_API_KEY" && -r "$HOOK_KEY_FILE" ]]; then
+    read -r HOOK_API_KEY < "$HOOK_KEY_FILE" || true
+fi
 
 log() { echo "[$(date '+%H:%M:%S')] $*" >> "$LOG" 2>/dev/null || true; }
 
@@ -114,8 +118,12 @@ TOOL=$(python3 -c "import json,sys; print(json.loads(sys.argv[1]).get('tool','')
 AGENT=$(python3 -c "import json,sys; print(json.loads(sys.argv[1]).get('agent_name',''))" "$RESULT" 2>/dev/null)
 SID=$(python3 -c "import json,sys; print(json.loads(sys.argv[1]).get('session_id',''))" "$RESULT" 2>/dev/null)
 
-# Auth — use permanent API key (no session tokens, survives server restarts)
-AUTH_HEADER="Authorization: Bearer $HOOK_API_KEY"
+# Agent events call the API directly. Other tools are only buffered, so they
+# carry on without a key and are sent once one is configured.
+if [[ "$TOOL" == "Agent" && -z "$HOOK_API_KEY" ]]; then
+    log "ERROR: no hook API key, $HOOK not tracked. Run: python3 tools/hook_key.py"
+    exit 0
+fi
 
 # ── Agent tool: synchronous auto-register ────────────────────────────────────
 

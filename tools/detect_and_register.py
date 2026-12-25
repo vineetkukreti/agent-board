@@ -253,7 +253,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--admin-pass",
-        default=os.environ.get("BOARD_ADMIN_PASS", "admin"),
+        default=os.environ.get("BOARD_ADMIN_PASS"),
     )
     parser.add_argument(
         "--stale-minutes",
@@ -281,6 +281,8 @@ def main() -> None:
         help="Print what would happen without making changes",
     )
     args = parser.parse_args()
+    if not args.dry_run and not args.admin_pass:
+        parser.error("set BOARD_ADMIN_PASS (or pass --admin-pass)")
 
     base_url = args.board_url.rstrip("/")
     dry_run: bool = args.dry_run

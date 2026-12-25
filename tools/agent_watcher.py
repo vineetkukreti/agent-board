@@ -49,6 +49,7 @@ from detect_and_register import (
     CLAUDE_PROJECTS_DIR,
 )
 from project_scanner import scan_project
+from hook_key import MISSING_KEY_HELP, load_hook_key
 from ingest_sprint import parse_sprint_md, api as sprint_api
 
 PID_FILE = Path("/tmp/agent-watcher.pid")
@@ -376,18 +377,24 @@ def scan_and_register(base_url: str, token: str, stale_minutes: int) -> dict:
     return stats
 
 
-HOOK_API_KEY = "MM43kZ6ho5cjbSNprP9vjkj8vxgbCpFciWi-og7w0X4"
-
-
-def run_loop(base_url: str, admin_user: str, admin_pass: str, interval: int, stale_minutes: int) -> None:
+def run_loop(base_url: str, interval: int, stale_minutes: int) -> None:
     """Main loop — scan every `interval` seconds."""
-    log(f"Agent Watcher started (interval={interval}s, board={base_url}, using permanent API key)")
+    log(f"Agent Watcher started (interval={interval}s, board={base_url})")
     log(f"Scanning for agents every {interval} seconds...\n")
 
-    token = HOOK_API_KEY
+    key_missing = False
 
     while True:
         try:
+            token = load_hook_key()
+            if token is None:
+                if not key_missing:
+                    log(MISSING_KEY_HELP)
+                key_missing = True
+                time.sleep(interval)
+                continue
+            key_missing = False
+
             stats = scan_and_register(base_url, token, stale_minutes)
 
             if stats["detected"] > 0 or stats["registered"] > 0 or stats["enriched"] > 0:
@@ -427,8 +434,6 @@ def stop_daemon():
 def main():
     parser = argparse.ArgumentParser(description="Auto-detect and register agents every N seconds.")
     parser.add_argument("--board-url", default="http://localhost:8001")
-    parser.add_argument("--admin-user", default=os.environ.get("BOARD_ADMIN_USER", "admin"))
-    parser.add_argument("--admin-pass", default=os.environ.get("BOARD_ADMIN_PASS", "admin"))
     parser.add_argument("--interval", type=int, default=30, help="Scan interval in seconds (default: 30)")
     parser.add_argument("--stale-minutes", type=int, default=30, help="Session staleness threshold (default: 30)")
     parser.add_argument("--daemon", action="store_true", help="Run in background")
@@ -454,7 +459,7 @@ def main():
             sys.stderr = sys.stdout
             os.setsid()
 
-    run_loop(args.board_url, args.admin_user, args.admin_pass, args.interval, args.stale_minutes)
+    run_loop(args.board_url, args.interval, args.stale_minutes)
 
 
 if __name__ == "__main__":

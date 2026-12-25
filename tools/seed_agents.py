@@ -10,8 +10,7 @@ Generated API keys are saved to tools/agent_keys.json. Already-registered
 agents are skipped (safe to re-run).
 
 Usage:
-    python tools/seed_agents.py --board-url http://localhost:8001
-    python tools/seed_agents.py --board-url http://localhost:8001 --admin-user admin --admin-pass secret
+    BOARD_ADMIN_PASS=... python tools/seed_agents.py --board-url http://localhost:8001
     python tools/seed_agents.py --board-url http://localhost:8001 --dry-run
 """
 
@@ -525,8 +524,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--admin-pass",
-        default=os.environ.get("BOARD_ADMIN_PASS", "admin"),
-        help="Admin password (default: admin, or BOARD_ADMIN_PASS env var)",
+        default=os.environ.get("BOARD_ADMIN_PASS"),
+        help="Admin password (default: BOARD_ADMIN_PASS env var; prefer that, arguments show up in ps)",
     )
     parser.add_argument(
         "--dry-run",
@@ -534,6 +533,8 @@ def main() -> None:
         help="Print what would happen without making any changes",
     )
     args = parser.parse_args()
+    if not args.dry_run and not args.admin_pass:
+        parser.error("set BOARD_ADMIN_PASS (or pass --admin-pass)")
 
     base_url = args.board_url.rstrip("/")
     dry_run: bool = args.dry_run

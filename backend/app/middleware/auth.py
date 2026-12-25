@@ -142,12 +142,29 @@ def delete_sessions_for_user(user_id: int) -> None:
 # ---------------------------------------------------------------------------
 
 
+# SHA-256 digests of credentials that were published in this repository's git
+# history. They are refused even if a database still accepts them.
+REVOKED_KEY_HASHES = frozenset({
+    "fe5feac67c8728458b3d23d38eec9d8b18086bcf25233bf0a7108cecc856c2a9",  # old hook key
+})
+
+
 def _extract_bearer(request: Request) -> str | None:
-    """Pull the raw token/key out of the Authorization header, or return None."""
+    """Pull the raw token/key out of the Authorization header, or return None.
+
+    Raises 401 for a credential that is known to be public.
+    """
     auth_header = request.headers.get("Authorization", "")
     if not auth_header.startswith("Bearer "):
         return None
     value = auth_header[len("Bearer "):].strip()
+    if value and hash_api_key(value) in REVOKED_KEY_HASHES:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This key was published in the repository and is revoked. "
+                   "Issue a new one with: python3 tools/hook_key.py",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     return value if value else None
 
 
