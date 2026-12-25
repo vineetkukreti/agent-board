@@ -185,6 +185,14 @@ python3 hooks/setup_hooks.py
 cat /tmp/agent-board-hooks.log
 ```
 
+Lines from `track_agent.sh` start with `track_agent:`. They never contain prompts or agent output.
+
+| Log message | Meaning |
+|-------------|---------|
+| `ERROR: 401 from ...` | The API key is wrong. Set `AGENT_BOARD_API_KEY`, or replace the `arjun` placeholder in `tools/agent_keys.json`. |
+| `ERROR: URLError: ...` | The backend isn't running, or `AGENT_BOARD_API` is wrong. |
+| `track_tools.sh already creates tickets for agents` | Not an error. `track_tools.sh` handles the ticket, so look for its `AUTO-REGISTER` line instead. |
+
 ### Agent API keys
 
 `tools/agent_keys.json` is committed only as a dummy placeholder so new

@@ -54,7 +54,8 @@ agent-board/
 │   └── agent_keys.json       # Stored agent API keys (gitignored in prod)
 │
 ├── hooks/           # Claude Code event hooks
-│   ├── track_agent.sh        # Auto-creates tickets when agents are spawned
+│   ├── track_agent.sh        # Launcher for track_agent.py
+│   ├── track_agent.py        # Auto-creates tickets when agents are spawned
 │   ├── track_tools.sh        # Buffers every tool call (Read/Edit/Bash/etc.)
 │   ├── flush_daemon.py       # Drains the buffer every 5s → API
 │   └── setup_hooks.py        # Installs hooks into ~/.claude/settings.json
@@ -146,11 +147,11 @@ User action
 
 ```
 Claude Code spawns an agent
-  → PreToolUse hook (track_agent.sh) fires
-  → Extracts agent_name, project, task from prompt
-  → POST /api/v1/tracking/auto-register
-      → creates agent + project + ticket in one call
-  → Stores ticket_id in /tmp/agent-board-ticket-store.json
+  → PreToolUse hook fires, and one of these creates the ticket:
+      track_tools.sh  POST /api/v1/tracking/auto-register
+                      (agent + project + ticket + session in one call)
+      track_agent.py  POST /api/v1/tickets/, then /start
+                      (only if track_tools.sh isn't installed for Agent calls)
 
 Agent does work (Read/Edit/Bash/etc.)
   → track_tools.sh appends to /tmp/agent-board-tool-buffer.jsonl (fast)
@@ -161,6 +162,7 @@ Flush daemon (every 5s)
 
 Agent finishes
   → PostToolUse hook marks ticket done
+  → track_agent.py waits for SubagentStop if the agent runs in the background
 ```
 
 ---
@@ -286,6 +288,11 @@ Foreign key cascades: deleting a project cascades to its tickets, sprints, and s
 - Invalidate related queries on mutation success (e.g., updating a ticket also invalidates `['dashboard']`)
 - Tailwind utility classes — no custom CSS files unless unavoidable
 
+### Hooks
+
+- Hook events contain untrusted text: prompts, file contents and agent output. Never build shell or Python source from it. Pass it through stdin, `sys.argv` or JSON.
+- A hook must exit 0 and print nothing, or it can change what Claude Code does.
+
 ### Git
 
 - Commit messages: imperative mood, present tense (`fix: CORS mismatch`, `feat: add sprint board`)
@@ -359,6 +366,19 @@ API key resolution order:
 1. Explicit `api_key=` argument
 2. `AGENT_BOARD_API_KEY` environment variable
 3. Entry in `tools/agent_keys.json` keyed by agent name
+
+---
+
+## Running the Tests
+
+```bash
+cd backend
+source venv/bin/activate
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+Each test gets its own temporary SQLite file, so your local database is never touched and no server needs to be running. The `board` fixture in `backend/tests/conftest.py` seeds rows directly and reads them back, so tests can check what was actually stored as well as the HTTP response.
 
 ---
 
