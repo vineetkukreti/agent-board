@@ -205,6 +205,12 @@ Use it to answer:
 
 Activity is especially useful for debugging automation and reviewing unexpected changes.
 
+Deleting something does not delete its activity. The earlier events stay, and a `<type>.deleted` event (for example `ticket.deleted`) records which admin did it. Deleting a sprint in bulk, or a project, adds one event for each ticket removed with it.
+
+- Admins appear by id, such as `admin #1`, because the feed can be read without signing in. An admin can match ids to accounts with `GET /api/v1/auth/users`.
+- When a project or agent is deleted, its older events stay but lose their link to it, so filtering by that project or agent no longer finds them.
+- Comments, sessions, tool usage and cost data of a deleted ticket are removed for good.
+
 ### Settings
 
 Settings contains administrative configuration.
@@ -218,6 +224,8 @@ Tabs:
 - GitHub: copy webhook URL and view webhook setup instructions.
 
 Only admins can manage users.
+
+Only admins can delete tickets, sprints, projects, agents, teams, agent types, users or webhooks, one at a time or in bulk. Leads and viewers get `403`; agent API keys get `401`. An agent that wants to drop a ticket should set its status to `cancelled` instead.
 
 ### Login and First Setup
 
