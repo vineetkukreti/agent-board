@@ -93,8 +93,18 @@ Depending on the ticket data available, it can show:
 - Agent session trace.
 - Code change summary.
 - Tool usage history.
+- Edit history and field-level diffs (showing old vs. new values and who made each edit).
 
 Use this screen before accepting important agent work.
+
+#### Ticket Editing, Unassigning, and Edit History
+
+When a ticket is updated via the UI or `PUT /api/v1/tickets/{id}`:
+
+- **Before/after audit trail**: Only fields whose value actually changed are logged to `activity_log` with JSON snapshots in `old_value` and `new_value`, plus `actor_name` (the authenticated human username or agent display name).
+- **Word-level diffs**: Open the **History** tab on a ticket (or call `GET /api/v1/tickets/{id}/history`) to inspect every edit with inline word-level diffs for text fields (`title`, `description`, `close_summary`) and resolved display names for `assignee_id` and `sprint_id`.
+- **Releasing / unassigning a ticket**: Select **Unassigned** in the ticket editor, or send `{"assignee_id": null}` (or `{"assignee_id": ""}`) to `PUT /api/v1/tickets/{id}` or `POST /api/v1/tickets/bulk/assign`. Nullable fields such as `sprint_id`, `parent_id`, `description`, and `close_summary` can also be cleared with `null`.
+- **Entity activity filtering**: `GET /api/v1/activity/` accepts `entity_type` and `entity_id` query parameters and returns `actor_name` for both human and agent actions.
 
 ### Agents
 
@@ -294,6 +304,15 @@ API docs:
 ```text
 http://localhost:8001/docs
 ```
+
+### Running backend tests
+
+```bash
+cd backend
+./venv/bin/python -m pytest
+```
+
+Each test runs against an isolated temporary SQLite database and does not modify `backend/data/agent-board.db`.
 
 ### Manual frontend start
 

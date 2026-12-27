@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   getTickets,
   getTicket,
+  getTicketHistory,
   createTicket,
   updateTicket,
   deleteTicket,
@@ -35,6 +36,14 @@ export function useTicket(id) {
   })
 }
 
+export function useTicketHistory(id, params = {}) {
+  return useQuery({
+    queryKey: ['tickets', id, 'history', params],
+    queryFn: () => getTicketHistory(id, params),
+    enabled: !!id,
+  })
+}
+
 export function useCreateTicket() {
   const queryClient = useQueryClient()
   return useMutation({
@@ -53,6 +62,7 @@ export function useUpdateTicket() {
     onSuccess: (_, { id }) => {
       queryClient.invalidateQueries({ queryKey: ['tickets'] })
       queryClient.invalidateQueries({ queryKey: ['tickets', id] })
+      queryClient.invalidateQueries({ queryKey: ['activity'] })
       queryClient.invalidateQueries({ queryKey: ['dashboard'] })
     },
   })

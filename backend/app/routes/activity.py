@@ -5,6 +5,8 @@ GET / — paginated activity log with filters:
   - project_id
   - agent_id
   - event_type (exact match)
+  - entity_type (exact match, e.g. "ticket")
+  - entity_id (integer PK of the entity)
   - since (ISO datetime string, e.g. "2025-01-01T00:00:00")
 """
 
@@ -29,6 +31,8 @@ async def list_activity(
     project_id: Optional[int] = None,
     agent_id: Optional[int] = None,
     event_type: Optional[str] = None,
+    entity_type: Optional[str] = None,
+    entity_id: Optional[int] = None,
     since: Optional[str] = None,
     page: int = Query(1, ge=1),
     per_page: int = Query(50, ge=1, le=200),
@@ -46,6 +50,12 @@ async def list_activity(
     if event_type:
         conditions.append("al.event_type = ?")
         params.append(event_type)
+    if entity_type:
+        conditions.append("al.entity_type = ?")
+        params.append(entity_type)
+    if entity_id is not None:
+        conditions.append("al.entity_id = ?")
+        params.append(entity_id)
     if since:
         conditions.append("al.created_at >= ?")
         params.append(since)
@@ -61,7 +71,8 @@ async def list_activity(
     cursor = await db.execute(
         f"""
         SELECT al.id, al.event_type, al.entity_type, al.entity_id,
-               al.agent_id, al.project_id, al.old_value, al.new_value,
+               al.agent_id, COALESCE(al.actor_name, a.display_name) as actor_name,
+               al.project_id, al.old_value, al.new_value,
                al.summary, al.created_at,
                a.display_name as agent_name,
                a.name as agent_slug,
@@ -70,7 +81,7 @@ async def list_activity(
         LEFT JOIN agents a ON a.id = al.agent_id
         LEFT JOIN projects p ON p.id = al.project_id
         {where}
-        ORDER BY al.created_at DESC
+        ORDER BY al.created_at DESC, al.id DESC
         LIMIT ? OFFSET ?
         """,
         [*params, per_page, offset],

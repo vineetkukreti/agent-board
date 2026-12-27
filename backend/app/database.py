@@ -43,6 +43,12 @@ async def init_db() -> None:
         else:
             raise FileNotFoundError(f"Schema file not found: {_SCHEMA_PATH}")
 
+        # Idempotent schema migrations for pre-existing databases
+        cursor = await db.execute("PRAGMA table_info(activity_log);")
+        activity_cols = {row[1] for row in await cursor.fetchall()}
+        if "actor_name" not in activity_cols:
+            await db.execute("ALTER TABLE activity_log ADD COLUMN actor_name TEXT;")
+
         # Seed only when agent_types table is empty
         cursor = await db.execute("SELECT COUNT(*) FROM agent_types;")
         row = await cursor.fetchone()

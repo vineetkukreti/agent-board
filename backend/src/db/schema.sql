@@ -189,6 +189,7 @@ CREATE TABLE IF NOT EXISTS activity_log (
     entity_type   TEXT    NOT NULL,
     entity_id     INTEGER NOT NULL,
     agent_id      INTEGER REFERENCES agents(id) ON DELETE SET NULL,
+    actor_name    TEXT,
     project_id    INTEGER REFERENCES projects(id) ON DELETE SET NULL,
     old_value     TEXT,
     new_value     TEXT,
@@ -200,6 +201,7 @@ CREATE INDEX IF NOT EXISTS idx_activity_created         ON activity_log(created_
 CREATE INDEX IF NOT EXISTS idx_activity_project         ON activity_log(project_id);
 CREATE INDEX IF NOT EXISTS idx_activity_agent           ON activity_log(agent_id);
 CREATE INDEX IF NOT EXISTS idx_activity_type            ON activity_log(event_type);
+CREATE INDEX IF NOT EXISTS idx_activity_entity          ON activity_log(entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS idx_activity_project_created ON activity_log(project_id, created_at);
 
 -- ============================================================

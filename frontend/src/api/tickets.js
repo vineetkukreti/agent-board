@@ -10,6 +10,11 @@ export async function getTicket(id) {
   return data
 }
 
+export async function getTicketHistory(id, params = {}) {
+  const { data } = await axiosInstance.get(`/tickets/${id}/history`, { params })
+  return data
+}
+
 export async function createTicket(ticketData) {
   const { data } = await axiosInstance.post('/tickets', ticketData)
   return data
