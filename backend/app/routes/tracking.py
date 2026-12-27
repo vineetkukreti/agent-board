@@ -28,6 +28,7 @@ from pydantic import BaseModel
 from app.database import get_db
 from app.middleware.auth import require_auth
 from app.realtime import broadcast
+from app.services.session_status import LOST_CONTACT, live_status_sql
 
 router = APIRouter()
 
@@ -368,16 +369,16 @@ async def auto_register(
     session_id = body.session_id or f"{body.agent_name}-{int(datetime.now(timezone.utc).timestamp())}"
     try:
         cursor = await db.execute(
-            """INSERT INTO agent_sessions (session_id, agent_id, ticket_id, project_id, cwd, task_description, status, started_at)
-               VALUES (?, ?, ?, ?, ?, ?, 'active', ?)""",
-            (session_id, agent_id, ticket_id, project_id, body.cwd, body.task_description, now),
+            """INSERT INTO agent_sessions (session_id, agent_id, ticket_id, project_id, cwd, task_description, status, started_at, last_event_at)
+               VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)""",
+            (session_id, agent_id, ticket_id, project_id, body.cwd, body.task_description, now, now),
         )
         db_session_id = cursor.lastrowid
     except sqlite3.IntegrityError:
         # Session already exists (UNIQUE constraint) — update it
         await db.execute(
-            "UPDATE agent_sessions SET agent_id=?, ticket_id=?, status='active' WHERE session_id=?",
-            (agent_id, ticket_id, session_id),
+            "UPDATE agent_sessions SET agent_id=?, ticket_id=?, status='active', last_event_at=? WHERE session_id=?",
+            (agent_id, ticket_id, now, session_id),
         )
         cursor = await db.execute("SELECT id FROM agent_sessions WHERE session_id=?", (session_id,))
         row = await cursor.fetchone()
@@ -517,9 +518,14 @@ async def list_sessions(
     db: aiosqlite.Connection = Depends(get_db),
     _current=Depends(require_auth),
 ):
-    """List sessions with optional filters."""
-    query = """
-        SELECT s.*, a.name as agent_name, a.display_name as agent_display_name,
+    """List sessions with optional filters.
+
+    ``status`` is ``active``, ``completed``, ``error`` or ``lost_contact`` (started,
+    never ended, and silent for an hour). ``status_filter`` takes the same values.
+    """
+    live_status = live_status_sql("s")
+    query = f"""
+        SELECT s.*, {live_status} as live_status, a.name as agent_name, a.display_name as agent_display_name,
                p.name as project_name, t.title as ticket_title
         FROM agent_sessions s
         LEFT JOIN agents a ON a.id = s.agent_id
@@ -535,17 +541,38 @@ async def list_sessions(
         query += " AND s.project_id = ?"
         params.append(project_id)
     if status_filter:
-        query += " AND s.status = ?"
+        query += f" AND {live_status} = ?"
         params.append(status_filter)
     query += " ORDER BY s.started_at DESC LIMIT ?"
     params.append(limit)
 
     cursor = await db.execute(query, params)
-    rows = await cursor.fetchall()
-    return {"data": [_row_to_dict(r) for r in rows]}
+    sessions = [_row_to_dict(r) for r in await cursor.fetchall()]
+    for session in sessions:
+        session["status"] = session.pop("live_status")
+    return {"data": sessions}
 
 
 # ─── Tool Usage ────────────────────────────────────────────────────────────────
+
+
+async def _record_contact(db: aiosqlite.Connection, db_session_id: int, agent_id: int | None, now: str) -> None:
+    """Note that a session is still working, and so is its agent.
+
+    Events that arrive after a session's reported end are ignored here: they
+    don't reopen it.
+    """
+    cursor = await db.execute(
+        "UPDATE agent_sessions SET last_event_at = ? WHERE id = ? AND status = 'active'",
+        (now, db_session_id),
+    )
+    if cursor.rowcount and agent_id:
+        await db.execute(
+            """UPDATE agents SET last_seen_at = ?,
+                   status = CASE WHEN status = 'offline' THEN 'active' ELSE status END
+               WHERE id = ?""",
+            (now, agent_id),
+        )
 
 
 @router.post("/tool-usage", status_code=status.HTTP_201_CREATED)
@@ -574,6 +601,7 @@ async def log_tool_usage(
                 db_session_id = row["id"]
                 agent_id = row["agent_id"]
                 ticket_id = row["ticket_id"]
+                await _record_contact(db, db_session_id, agent_id, now)
 
         await db.execute(
             """INSERT INTO tool_usage_log
@@ -642,7 +670,9 @@ async def get_ticket_metrics(
 
     # Get sessions for this ticket
     cursor = await db.execute(
-        "SELECT session_id, status, input_tokens, output_tokens, total_cost_usd, started_at, ended_at FROM agent_sessions WHERE ticket_id = ?",
+        f"""SELECT session_id, {live_status_sql()} as status, input_tokens, output_tokens, total_cost_usd,
+                   started_at, ended_at, last_event_at
+            FROM agent_sessions WHERE ticket_id = ?""",
         (ticket_id,),
     )
     metrics["sessions"] = [_row_to_dict(r) for r in await cursor.fetchall()]
@@ -681,7 +711,8 @@ async def get_agent_metrics(
 
     # Recent sessions
     cursor = await db.execute(
-        """SELECT session_id, ticket_id, status, input_tokens, output_tokens, total_cost_usd, started_at, ended_at, task_description
+        f"""SELECT session_id, ticket_id, {live_status_sql()} as status, input_tokens, output_tokens, total_cost_usd,
+                  started_at, ended_at, last_event_at, task_description
            FROM agent_sessions WHERE agent_id = ? ORDER BY started_at DESC LIMIT 20""",
         (agent_id,),
     )
@@ -698,9 +729,10 @@ async def tracking_overview(
     """Token usage, cost, and session overview."""
     # Total tokens and cost
     cursor = await db.execute(
-        """SELECT
+        f"""SELECT
                COUNT(*) as total_sessions,
-               SUM(CASE WHEN status='active' THEN 1 ELSE 0 END) as active_sessions,
+               COALESCE(SUM({live_status_sql()} = 'active'), 0) as active_sessions,
+               COALESCE(SUM({live_status_sql()} = '{LOST_CONTACT}'), 0) as lost_contact_sessions,
                COALESCE(SUM(input_tokens), 0) as total_input_tokens,
                COALESCE(SUM(output_tokens), 0) as total_output_tokens,
                COALESCE(SUM(cache_read_tokens), 0) as total_cache_read_tokens,

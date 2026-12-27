@@ -130,7 +130,11 @@ DB_PATH = Path(__file__).parent.parent / "backend" / "data" / "agent-board.db"
 
 
 def mark_stale_agents() -> None:
-    """Mark agents as offline if not seen in 5 minutes. Close orphaned sessions older than 1 hour."""
+    """Mark agents as offline if not seen in 5 minutes.
+
+    Sessions are left alone: only the agent can say that one ended. The API shows
+    silent ones as "lost_contact" (backend/app/services/session_status.py).
+    """
     import sqlite3
     if not DB_PATH.exists():
         return
@@ -143,13 +147,6 @@ def mark_stale_agents() -> None:
         )
         if c.rowcount > 0:
             log(f"Marked {c.rowcount} stale agents as offline")
-        c2 = db.execute(
-            "UPDATE agent_sessions SET status = 'completed', ended_at = datetime('now'), "
-            "summary = 'Auto-closed: orphaned session' "
-            "WHERE status = 'active' AND started_at < datetime('now', '-1 hour')"
-        )
-        if c2.rowcount > 0:
-            log(f"Closed {c2.rowcount} orphaned sessions")
         db.commit()
         db.close()
     except Exception as e:
