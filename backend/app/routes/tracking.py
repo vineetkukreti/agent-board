@@ -168,35 +168,31 @@ class ToolUsageBatch(BaseModel):
 # ─── Smart Sprint Resolution ───────────────────────────────────────────────────
 
 
+_SPRINT_REFERENCE = re.compile(r"\bsprint[_\s-]*(\d+)\b", re.IGNORECASE)
+
+
 async def _resolve_sprint_id(
     db: aiosqlite.Connection,
     project_id: int | None,
-    task_description: str,
+    requested_number: str | None,
     cwd: str,
     now: str,
 ) -> int | None:
-    """
-    Multi-strategy sprint resolution. Tries in order:
-    1. Parse sprint reference from task description (e.g., "Sprint 2, Task T3")
-    2. Active sprint for the project
-    3. Most recent planning sprint (just created, not yet activated)
-    4. Auto-create a default sprint if none exists
-    """
+    """Only use automatic assignment when the task names no sprint."""
     if not project_id:
         return None
 
-    # Strategy 1: Parse task description for sprint reference
-    if task_description:
-        sprint_match = re.search(r'(?:sprint|SPRINT)[_\s-]*(\d+)', task_description)
-        if sprint_match:
-            sprint_num = sprint_match.group(1)
-            cursor = await db.execute(
-                "SELECT id FROM sprints WHERE project_id = ? AND (name LIKE ? OR name LIKE ?)",
-                (project_id, f"%Sprint {sprint_num}%", f"%sprint{sprint_num}%"),
-            )
-            row = await cursor.fetchone()
-            if row:
-                return row["id"]
+    if requested_number is not None:
+        # Use the same token boundaries in prompts and names. SQLite LIKE
+        # cannot distinguish Sprint 1 from Sprint 10.
+        async with db.execute(
+            "SELECT id, name FROM sprints WHERE project_id = ? ORDER BY created_at DESC, id DESC",
+            (project_id,),
+        ) as cursor:
+            async for row in cursor:
+                if requested_number in _SPRINT_REFERENCE.findall(row["name"]):
+                    return row["id"]
+        return None
 
     # Strategy 2: Active sprint for the project
     cursor = await db.execute(
@@ -330,7 +326,9 @@ async def auto_register(
             project_id = cursor.lastrowid
 
     # 2b. Smart sprint resolution — chain of strategies
-    sprint_id = await _resolve_sprint_id(db, project_id, body.task_description, body.cwd, now)
+    reference = _SPRINT_REFERENCE.search(body.task_description)
+    requested_number = reference.group(1) if reference else None
+    sprint_id = await _resolve_sprint_id(db, project_id, requested_number, body.cwd, now)
 
     # 3. Create ticket from task description
     ticket_id = None
@@ -347,6 +345,8 @@ async def auto_register(
         # Build a rich description
         project_name = _cwd_to_project_name(body.cwd) if body.cwd else "Unknown"
         desc_parts = [f"**Agent**: {body.agent_name}", f"**Project**: {project_name}"]
+        if requested_number is not None and sprint_id is None:
+            desc_parts.append(f"**Sprint assignment**: Sprint {requested_number} not found. Ticket left unassigned to a sprint.")
         if body.cwd:
             desc_parts.append(f"**Working Directory**: `{body.cwd}`")
         if body.task_description:
