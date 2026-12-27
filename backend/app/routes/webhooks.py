@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from app.database import get_db
-from app.middleware.auth import require_auth
+from app.middleware.auth import require_admin, require_auth
 
 router = APIRouter()
 
@@ -49,7 +49,7 @@ async def list_webhooks(
 async def create_webhook(
     body: WebhookCreate,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_admin),
 ):
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     cursor = await db.execute(
@@ -66,7 +66,7 @@ async def update_webhook(
     webhook_id: int,
     body: WebhookUpdate,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_admin),
 ):
     cursor = await db.execute("SELECT id FROM webhooks WHERE id = ?", (webhook_id,))
     if await cursor.fetchone() is None:
@@ -105,7 +105,7 @@ async def update_webhook(
 async def delete_webhook(
     webhook_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_admin),
 ):
     await db.execute("DELETE FROM webhooks WHERE id = ?", (webhook_id,))
     await db.commit()
@@ -131,7 +131,7 @@ async def list_deliveries(
 @router.post("/test", status_code=status.HTTP_200_OK)
 async def test_webhook(
     body: WebhookCreate,
-    _current=Depends(require_auth),
+    _current=Depends(require_admin),
 ):
     """Send a test event to a webhook URL without saving it."""
     import urllib.request

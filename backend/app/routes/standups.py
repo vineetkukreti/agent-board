@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 import aiosqlite
 from app.database import get_db
-from app.middleware.auth import require_auth
+from app.middleware.auth import require_contributor
 from app.services.activity_service import log_activity
 
 router = APIRouter()
@@ -55,7 +55,7 @@ class StandupCreate(BaseModel):
 async def submit_standup(
     body: StandupCreate,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     entry_date = body.date or date.today().isoformat()
 

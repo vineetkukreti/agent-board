@@ -22,7 +22,7 @@ from pydantic import BaseModel
 
 import aiosqlite
 from app.database import get_db
-from app.middleware.auth import get_current_admin, require_auth
+from app.middleware.auth import require_admin, require_contributor
 from app.services.activity_service import log_activity
 
 router = APIRouter()
@@ -106,7 +106,7 @@ async def list_sprints(
 async def create_sprint(
     body: SprintCreate,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     valid_statuses = {"planning", "active", "completed", "cancelled"}
     if body.status and body.status not in valid_statuses:
@@ -163,7 +163,7 @@ class BulkDelete(BaseModel):
 async def bulk_delete(
     body: BulkDelete,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_admin),
 ):
     if not body.sprint_ids:
         raise HTTPException(status_code=422, detail="sprint_ids cannot be empty")
@@ -238,7 +238,7 @@ async def update_sprint(
     sprint_id: int,
     body: SprintUpdate,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     cursor = await db.execute("SELECT id FROM sprints WHERE id = ?", (sprint_id,))
     if await cursor.fetchone() is None:
@@ -278,7 +278,7 @@ async def update_sprint(
 async def delete_sprint(
     sprint_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(get_current_admin),
+    _current: dict = Depends(require_admin),
 ):
     cursor = await db.execute("SELECT id, status FROM sprints WHERE id = ?", (sprint_id,))
     sprint = await cursor.fetchone()
@@ -296,7 +296,7 @@ async def delete_sprint(
 async def activate_sprint(
     sprint_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     cursor = await db.execute(
         "SELECT id, status, project_id, name FROM sprints WHERE id = ?", (sprint_id,)
@@ -351,7 +351,7 @@ async def activate_sprint(
 async def complete_sprint(
     sprint_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     cursor = await db.execute(
         "SELECT id, status, project_id, name FROM sprints WHERE id = ?", (sprint_id,)
@@ -445,7 +445,11 @@ async def sprint_board(sprint_id: int, db: aiosqlite.Connection = Depends(get_db
 
 
 @router.post("/{sprint_id}/snapshot")
-async def take_snapshot(sprint_id: int, db: aiosqlite.Connection = Depends(get_db)):
+async def take_snapshot(
+    sprint_id: int,
+    db: aiosqlite.Connection = Depends(get_db),
+    _current=Depends(require_contributor),
+):
     """Take a snapshot of current ticket statuses for burndown chart."""
     from datetime import datetime, timezone
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")

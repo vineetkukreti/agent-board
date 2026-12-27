@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 import aiosqlite
 from app.database import get_db
-from app.middleware.auth import get_current_admin
+from app.middleware.auth import require_admin, require_write
 
 router = APIRouter()
 
@@ -82,7 +82,7 @@ async def list_teams(db: aiosqlite.Connection = Depends(get_db)):
 async def create_team(
     body: TeamCreate,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(get_current_admin),
+    _current: dict = Depends(require_write),
 ):
     try:
         cursor = await db.execute(
@@ -126,7 +126,7 @@ async def update_team(
     team_id: int,
     body: TeamUpdate,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(get_current_admin),
+    _current: dict = Depends(require_write),
 ):
     cursor = await db.execute("SELECT id FROM teams WHERE id = ?", (team_id,))
     if await cursor.fetchone() is None:
@@ -169,7 +169,7 @@ async def update_team(
 async def delete_team(
     team_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(get_current_admin),
+    _current: dict = Depends(require_admin),
 ):
     cursor = await db.execute("SELECT id FROM teams WHERE id = ?", (team_id,))
     if await cursor.fetchone() is None:
@@ -188,7 +188,7 @@ class BulkDeleteTeams(BaseModel):
 async def bulk_delete_teams(
     body: BulkDeleteTeams,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(get_current_admin),
+    _current: dict = Depends(require_admin),
 ):
     if not body.team_ids:
         raise HTTPException(status_code=422, detail="team_ids cannot be empty")

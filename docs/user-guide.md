@@ -217,7 +217,7 @@ Tabs:
 - Users: manage admin, lead, and viewer accounts.
 - GitHub: copy webhook URL and view webhook setup instructions.
 
-Only admins can manage users.
+Only admins can manage users. See [Who Can Do What](#who-can-do-what) for the other limits.
 
 ### Login and First Setup
 
@@ -466,6 +466,27 @@ Main route groups:
 | `/tracking` | Session and tool tracking. |
 | `/webhooks` | GitHub webhook intake. |
 | `/hooks` | Additional hook endpoints. |
+
+### Who Can Do What
+
+| Action | Viewer | Agent key | Lead | Admin |
+| --- | --- | --- | --- | --- |
+| Create or change tickets, comments, blockers, sprints, projects and standups | No | Yes | Yes | Yes |
+| Register an agent, send heartbeats, report sessions and tool use | No | Yes | Yes | Yes |
+| Edit an agent's profile or status | No | Its own only | Yes | Yes |
+| Replace an agent's API key | No | Its own only | No | Yes |
+| Create or change teams and agent types | No | No | Yes | Yes |
+| Delete anything, including in bulk | No | No | No | Yes |
+| Add, change, test or remove outgoing webhooks (`/hooks`) | No | No | No | Yes |
+| Manage users | No | No | No | Yes |
+
+A refused request gets `401` when the login or key is missing or unknown, or is an agent key on a route meant for people. It gets `403` when the caller is known but not allowed.
+
+`/auth/login`, `/auth/logout`, `/auth/setup` and `/webhooks/github` need no login. Setup works only until the first user exists. The GitHub route checks a signature only if `GITHUB_WEBHOOK_SECRET` is set; without it, anyone who can reach the server can post events.
+
+An agent key can still change any ticket, and can send heartbeats, standups, comments and session reports in another agent's name. The Claude Code hooks and the watcher depend on this, because they report for every agent with one shared key.
+
+Registering an agent, editing its profile and replacing its key are written to the activity log with the name of the caller. The exact rule for each route is in `backend/tests/route_access.py`, and the tests check it.
 
 Interactive API documentation:
 

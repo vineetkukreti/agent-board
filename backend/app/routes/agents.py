@@ -19,11 +19,14 @@ from pydantic import BaseModel
 import aiosqlite
 from app.database import get_db
 from app.middleware.auth import (
+    caller_agent_id,
+    describe_caller,
     generate_api_key,
-    get_current_admin,
-    get_current_agent,
     hash_api_key,
+    require_admin,
     require_auth,
+    require_contributor,
+    require_own_agent_or,
 )
 from app.services.activity_service import log_activity
 
@@ -74,7 +77,7 @@ class AgentUpdate(BaseModel):
 async def register_agent(
     body: AgentCreate,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    current=Depends(require_contributor),
 ):
     raw_key = generate_api_key()
     key_hash = hash_api_key(raw_key)
@@ -108,11 +111,11 @@ async def register_agent(
             event_type="agent.created",
             entity_type="agent",
             entity_id=row["id"],
-            agent_id=None,
+            agent_id=caller_agent_id(current),
             project_id=None,
             old_value=None,
             new_value=body.name,
-            summary=f"Agent '{body.display_name}' registered",
+            summary=f"Agent '{body.display_name}' registered by {describe_caller(current)}",
         )
         await db.commit()
     except Exception as exc:
@@ -380,7 +383,7 @@ async def update_agent(
     agent_id: int,
     body: AgentUpdate,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(require_auth),
+    current=Depends(require_own_agent_or("admin", "lead")),
 ):
     cursor = await db.execute("SELECT id FROM agents WHERE id = ?", (agent_id,))
     if await cursor.fetchone() is None:
@@ -425,11 +428,11 @@ async def update_agent(
         event_type="agent.updated",
         entity_type="agent",
         entity_id=agent_id,
-        agent_id=agent_id,
+        agent_id=caller_agent_id(current),
         project_id=None,
         old_value=None,
         new_value=str(updates),
-        summary=f"Agent #{agent_id} updated",
+        summary=f"Agent #{agent_id} updated by {describe_caller(current)}",
     )
     await db.commit()
 
@@ -450,7 +453,7 @@ class BulkDeleteAgents(BaseModel):
 async def bulk_delete_agents(
     body: BulkDeleteAgents,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_admin),
 ):
     if not body.agent_ids:
         raise HTTPException(status_code=422, detail="agent_ids cannot be empty")
@@ -482,7 +485,7 @@ async def bulk_delete_agents(
 async def heartbeat(
     agent_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(require_auth),
+    _current: dict = Depends(require_contributor),
 ):
     cursor = await db.execute("SELECT id FROM agents WHERE id = ?", (agent_id,))
     if await cursor.fetchone() is None:
@@ -530,7 +533,7 @@ async def get_agent_sparkline(
 async def rotate_key(
     agent_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    current=Depends(require_own_agent_or("admin")),
 ):
     cursor = await db.execute("SELECT id FROM agents WHERE id = ?", (agent_id,))
     if await cursor.fetchone() is None:
@@ -548,11 +551,11 @@ async def rotate_key(
         event_type="agent.key_rotated",
         entity_type="agent",
         entity_id=agent_id,
-        agent_id=agent_id,
+        agent_id=caller_agent_id(current),
         project_id=None,
         old_value=None,
         new_value=None,
-        summary=f"API key rotated for agent #{agent_id}",
+        summary=f"API key rotated for agent #{agent_id} by {describe_caller(current)}",
     )
     await db.commit()
 

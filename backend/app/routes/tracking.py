@@ -26,7 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from app.database import get_db
-from app.middleware.auth import require_auth
+from app.middleware.auth import require_auth, require_contributor
 from app.realtime import broadcast
 
 router = APIRouter()
@@ -276,7 +276,7 @@ async def _resolve_sprint_id(
 async def auto_register(
     body: AutoRegisterRequest,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     """
     Atomic one-call: find-or-create agent, project, ticket, and session.
@@ -410,7 +410,7 @@ async def end_session(
     session_id: str,
     body: EndSessionRequest,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     """End a session, record token counts, update ticket metrics."""
     now = _now()
@@ -552,7 +552,7 @@ async def list_sessions(
 async def log_tool_usage(
     body: ToolUsageBatch,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     """Log one or more tool usage events."""
     now = _now()

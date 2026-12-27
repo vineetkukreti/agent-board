@@ -311,3 +311,55 @@ async def require_write(current: dict = Depends(get_current_admin)) -> dict:
             detail="Write access required. Viewers have read-only access.",
         )
     return current
+
+
+# ---------------------------------------------------------------------------
+# Rules for routes that change data (table: backend/tests/route_access.py)
+# ---------------------------------------------------------------------------
+
+
+async def require_contributor(
+    current: aiosqlite.Row | dict[str, Any] = Depends(require_auth),
+) -> aiosqlite.Row | dict[str, Any]:
+    """Any agent, or a signed-in admin or lead. Viewers are read-only."""
+    if isinstance(current, dict) and current.get("role") not in ("admin", "lead"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Write access required. Viewers have read-only access.",
+        )
+    return current
+
+
+def require_own_agent_or(*allowed_roles: str):
+    """Return a dependency for ``/{agent_id}`` routes: the agent itself, or a
+    signed-in user with one of *allowed_roles*. Other agents get a 403.
+    """
+
+    async def _check(
+        agent_id: int,
+        current: aiosqlite.Row | dict[str, Any] = Depends(require_auth),
+    ) -> aiosqlite.Row | dict[str, Any]:
+        if isinstance(current, dict):
+            allowed = current.get("role") in allowed_roles
+        else:
+            allowed = current["id"] == agent_id
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Only this agent or a user with role {' or '.join(allowed_roles)} may do this.",
+            )
+        return current
+
+    return _check
+
+
+def describe_caller(current: aiosqlite.Row | dict[str, Any]) -> str:
+    """Name the authenticated caller for the activity log, e.g. "admin 'sam'"."""
+    if isinstance(current, dict):
+        return f"{current['role']} '{current['username']}'"
+    return f"agent '{current['name']}'"
+
+
+def caller_agent_id(current: aiosqlite.Row | dict[str, Any]) -> int | None:
+    """Return the caller's agent id, or None when the caller is a person."""
+    return None if isinstance(current, dict) else current["id"]

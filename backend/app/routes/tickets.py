@@ -37,7 +37,7 @@ from pydantic import BaseModel
 
 import aiosqlite
 from app.database import get_db
-from app.middleware.auth import get_current_admin, require_auth
+from app.middleware.auth import require_admin, require_contributor
 from app.services.activity_service import log_activity
 
 router = APIRouter()
@@ -141,7 +141,7 @@ class BulkStatus(BaseModel):
 async def create_ticket(
     body: TicketCreate,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     valid_statuses = {"todo", "in_progress", "review", "done", "blocked", "cancelled"}
     valid_priorities = {"p0", "p1", "p2", "p3"}
@@ -337,7 +337,7 @@ async def update_ticket(
     ticket_id: int,
     body: TicketUpdate,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     cursor = await db.execute(
         "SELECT id, project_id FROM tickets WHERE id = ?", (ticket_id,)
@@ -408,7 +408,7 @@ async def update_ticket(
 async def delete_ticket(
     ticket_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(get_current_admin),
+    _current: dict = Depends(require_admin),
 ):
     cursor = await db.execute("SELECT id FROM tickets WHERE id = ?", (ticket_id,))
     if await cursor.fetchone() is None:
@@ -484,7 +484,7 @@ async def _transition(
 async def start_ticket(
     ticket_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     return await _transition(ticket_id, "in_progress", db)
 
@@ -494,7 +494,7 @@ async def block_ticket(
     ticket_id: int,
     body: BlockBody,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     result = await _transition(ticket_id, "blocked", db)
 
@@ -514,7 +514,7 @@ async def block_ticket(
 async def unblock_ticket(
     ticket_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     # Resolve all active blockers for this ticket
     await db.execute(
@@ -529,7 +529,7 @@ async def unblock_ticket(
 async def review_ticket(
     ticket_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     return await _transition(ticket_id, "review", db)
 
@@ -539,7 +539,7 @@ async def done_ticket(
     ticket_id: int,
     close_summary: Optional[str] = None,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     extra: dict = {"closed_at": "datetime('now')"}
     if close_summary:
@@ -578,7 +578,7 @@ async def add_comment(
     ticket_id: int,
     body: CommentCreate,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     cursor = await db.execute(
         "SELECT id, project_id FROM tickets WHERE id = ?", (ticket_id,)
@@ -645,7 +645,7 @@ async def add_blocker(
     ticket_id: int,
     body: BlockerCreate,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     cursor = await db.execute(
         "SELECT id, project_id FROM tickets WHERE id = ?", (ticket_id,)
@@ -684,7 +684,7 @@ async def resolve_blocker(
     ticket_id: int,
     blocker_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     cursor = await db.execute(
         "SELECT id, project_id FROM tickets WHERE id = ?", (ticket_id,)
@@ -737,7 +737,7 @@ async def resolve_blocker(
 async def bulk_assign(
     body: BulkAssign,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     if not body.ticket_ids:
         raise HTTPException(status_code=422, detail="ticket_ids cannot be empty")
@@ -764,7 +764,7 @@ async def bulk_assign(
 async def bulk_status(
     body: BulkStatus,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     if not body.ticket_ids:
         raise HTTPException(status_code=422, detail="ticket_ids cannot be empty")
@@ -792,7 +792,7 @@ class BulkDelete(BaseModel):
 async def bulk_delete(
     body: BulkDelete,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_admin),
 ):
     if not body.ticket_ids:
         raise HTTPException(status_code=422, detail="ticket_ids cannot be empty")

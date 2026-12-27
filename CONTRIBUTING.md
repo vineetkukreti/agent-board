@@ -233,11 +233,17 @@ Foreign key cascades: deleting a project cascades to its tickets, sprints, and s
    ```
 
 3. **Auth** — Add the right dependency:
-   - `Depends(get_current_admin)` for admin-only endpoints
-   - `Depends(get_current_agent)` for agent-authenticated endpoints
-   - `Depends(require_auth)` if either works
+   - `Depends(require_auth)` for reads: any agent or signed-in user
+   - `Depends(require_contributor)` for normal writes: any agent, admin or lead
+   - `Depends(require_own_agent_or("admin"))` on `/{agent_id}` routes only that agent or an admin may use
+   - `Depends(require_write)` for people only: admin or lead
+   - `Depends(require_admin)` for admin-only endpoints, including everything that deletes data
 
-4. **Log to activity** — For any mutation that changes entity state, insert a row into `activity_log`.
+   `require_auth` and `get_current_admin` do **not** check the role, so viewers pass both. Don't use them on a route that changes data.
+
+   Then add the route to `backend/tests/route_access.py`. The tests fail until every POST, PUT, PATCH and DELETE route is listed there, and they call each one as every kind of caller.
+
+4. **Log to activity** — For any mutation that changes entity state, insert a row into `activity_log`. Use `caller_agent_id()` and `describe_caller()` from `middleware/auth.py` to record who made the change, not who it was made to.
 
 5. **Verify in Swagger** — http://localhost:8001/docs auto-generates from your docstrings.
 
@@ -359,6 +365,19 @@ API key resolution order:
 1. Explicit `api_key=` argument
 2. `AGENT_BOARD_API_KEY` environment variable
 3. Entry in `tools/agent_keys.json` keyed by agent name
+
+---
+
+## Running the Tests
+
+```bash
+cd backend
+source venv/bin/activate
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+Each test gets its own temporary SQLite file, so your local board is never touched and no server needs to be running.
 
 ---
 

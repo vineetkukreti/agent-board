@@ -19,7 +19,7 @@ from pydantic import BaseModel
 
 import aiosqlite
 from app.database import get_db
-from app.middleware.auth import get_current_admin
+from app.middleware.auth import require_admin, require_write
 
 router = APIRouter()
 
@@ -73,7 +73,7 @@ async def list_agent_types(db: aiosqlite.Connection = Depends(get_db)):
 async def create_agent_type(
     body: AgentTypeCreate,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(get_current_admin),
+    _current: dict = Depends(require_write),
 ):
     try:
         cursor = await db.execute(
@@ -110,7 +110,7 @@ async def update_agent_type(
     type_id: int,
     body: AgentTypeUpdate,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(get_current_admin),
+    _current: dict = Depends(require_write),
 ):
     cursor = await db.execute("SELECT id FROM agent_types WHERE id = ?", (type_id,))
     if await cursor.fetchone() is None:
@@ -154,7 +154,7 @@ async def update_agent_type(
 async def delete_agent_type(
     type_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(get_current_admin),
+    _current: dict = Depends(require_admin),
 ):
     cursor = await db.execute("SELECT id FROM agent_types WHERE id = ?", (type_id,))
     if await cursor.fetchone() is None:

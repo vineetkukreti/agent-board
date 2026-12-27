@@ -20,7 +20,7 @@ from pydantic import BaseModel
 
 import aiosqlite
 from app.database import get_db
-from app.middleware.auth import get_current_admin, require_auth
+from app.middleware.auth import require_admin, require_contributor
 from app.services.activity_service import log_activity
 
 router = APIRouter()
@@ -82,7 +82,7 @@ async def list_projects(db: aiosqlite.Connection = Depends(get_db)):
 async def create_project(
     body: ProjectCreate,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     valid_statuses = {"active", "archived", "paused"}
     if body.status and body.status not in valid_statuses:
@@ -147,7 +147,7 @@ async def update_project(
     project_id: int,
     body: ProjectUpdate,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    _current=Depends(require_contributor),
 ):
     cursor = await db.execute("SELECT id FROM projects WHERE id = ?", (project_id,))
     if await cursor.fetchone() is None:
@@ -205,7 +205,7 @@ async def update_project(
 async def delete_project(
     project_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(get_current_admin),
+    _current: dict = Depends(require_admin),
 ):
     cursor = await db.execute("SELECT id FROM projects WHERE id = ?", (project_id,))
     if await cursor.fetchone() is None:
@@ -223,7 +223,7 @@ class BulkDeleteRequest(BaseModel):
 async def bulk_delete_projects(
     body: BulkDeleteRequest,
     db: aiosqlite.Connection = Depends(get_db),
-    _current: dict = Depends(get_current_admin),
+    _current: dict = Depends(require_admin),
 ):
     if not body.ids:
         raise HTTPException(status_code=422, detail="ids list must not be empty")
