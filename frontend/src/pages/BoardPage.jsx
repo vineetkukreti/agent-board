@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Plus, ChevronDown, ChevronRight, X, AlertTriangle, User, GripVertical, Pencil, Trash2, Save, Check, GitPullRequest, ExternalLink, Clock, FolderOpen, Bot, Terminal, Zap, DollarSign, Layers, FileCode, BarChart3, GitBranch, ListOrdered } from 'lucide-react'
+import { Plus, ChevronDown, ChevronRight, X, AlertTriangle, User, GripVertical, Pencil, Trash2, Save, Check, GitPullRequest, ExternalLink, Clock, FolderOpen, Bot, Terminal, Zap, DollarSign, Layers, FileCode, BarChart3, GitBranch, ListOrdered, History } from 'lucide-react'
 import SimpleMarkdown from '../components/ui/SimpleMarkdown'
 import { useTicketMetrics, useTicketChanges, useTicketTrace } from '../hooks/useTracking'
 import clsx from 'clsx'
@@ -19,6 +19,7 @@ import { useDroppable } from '@dnd-kit/core'
 import {
   useTickets,
   useTicket,
+  useTicketHistory,
   useCreateTicket,
   useUpdateTicket,
   useDeleteTicket,
@@ -842,6 +843,156 @@ function TraceTab({ ticketId }) {
   )
 }
 
+const FIELD_LABELS = {
+  title: 'Title',
+  description: 'Description',
+  status: 'Status',
+  priority: 'Priority',
+  assignee_id: 'Assignee',
+  sprint_id: 'Sprint',
+  parent_id: 'Parent Ticket',
+  tags: 'Tags',
+  metadata: 'Metadata',
+  close_summary: 'Close Summary',
+}
+
+function FieldDiffView({ change }) {
+  const label = FIELD_LABELS[change.field] ?? change.field
+
+  if (Array.isArray(change.diff) && change.diff.length > 0) {
+    return (
+      <div className="space-y-1">
+        <p className="text-[10px] font-medium uppercase tracking-wide" style={{ color: 'var(--text-secondary)' }}>
+          {label}
+        </p>
+        <div
+          className="rounded-md p-2 text-xs whitespace-pre-wrap break-words leading-relaxed border"
+          style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)' }}
+        >
+          {change.diff.map((seg, idx) => {
+            if (seg.op === 'delete') {
+              return (
+                <span
+                  key={idx}
+                  className="line-through px-0.5 rounded"
+                  style={{ backgroundColor: 'rgba(239,68,68,0.18)', color: 'var(--danger)' }}
+                >
+                  {seg.text}
+                </span>
+              )
+            }
+            if (seg.op === 'insert') {
+              return (
+                <span
+                  key={idx}
+                  className="px-0.5 rounded font-medium"
+                  style={{ backgroundColor: 'rgba(16,185,129,0.18)', color: 'var(--success)' }}
+                >
+                  {seg.text}
+                </span>
+              )
+            }
+            return (
+              <span key={idx} style={{ color: 'var(--text-primary)' }}>
+                {seg.text}
+              </span>
+            )
+          })}
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex items-center flex-wrap gap-1.5 text-xs">
+      <span className="text-[10px] font-medium uppercase tracking-wide" style={{ color: 'var(--text-secondary)' }}>
+        {label}:
+      </span>
+      <span
+        className="px-1.5 py-0.5 rounded line-through"
+        style={{ backgroundColor: 'rgba(239,68,68,0.15)', color: 'var(--danger)' }}
+      >
+        {change.old_display}
+      </span>
+      <span style={{ color: 'var(--text-secondary)' }}>→</span>
+      <span
+        className="px-1.5 py-0.5 rounded font-medium"
+        style={{ backgroundColor: 'rgba(16,185,129,0.15)', color: 'var(--success)' }}
+      >
+        {change.new_display}
+      </span>
+    </div>
+  )
+}
+
+function HistoryTab({ ticketId }) {
+  const { data, isLoading } = useTicketHistory(ticketId)
+
+  if (isLoading) {
+    return (
+      <div className="space-y-3">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <div key={i} className="h-14 rounded-lg animate-pulse" style={{ backgroundColor: 'var(--bg-primary)' }} />
+        ))}
+      </div>
+    )
+  }
+
+  const entries = data?.data ?? []
+  if (!entries.length) {
+    return (
+      <div className="py-8 text-center">
+        <History size={24} className="mx-auto mb-2" style={{ color: 'var(--text-secondary)' }} />
+        <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>No edit history recorded yet</p>
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-3">
+      {entries.map((entry) => (
+        <div
+          key={entry.id}
+          className="rounded-lg border p-3 space-y-2"
+          style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border)' }}
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className="text-xs font-medium px-1.5 py-0.5 rounded"
+                style={{ backgroundColor: 'var(--bg-hover)', color: 'var(--accent)' }}
+              >
+                {entry.actor_name || 'system'}
+              </span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded"
+                style={{ backgroundColor: 'var(--bg-hover)', color: 'var(--text-secondary)' }}>
+                {entry.event_type}
+              </span>
+            </div>
+            <span className="text-[10px] shrink-0" style={{ color: 'var(--text-secondary)' }}>
+              {entry.created_at ? new Date(entry.created_at).toLocaleString() : '—'}
+            </span>
+          </div>
+
+          {entry.changes?.length > 0 ? (
+            <div className="space-y-2 pt-1">
+              {entry.changes.map((change, idx) => (
+                <FieldDiffView key={`${entry.id}-${change.field}-${idx}`} change={change} />
+              ))}
+            </div>
+          ) : (
+            entry.summary && (
+              <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                {entry.summary}
+              </p>
+            )
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function TicketDetailModal({ ticket: baseTicket, onClose, agents: allAgents }) {
   const { data: fullTicket } = useTicket(baseTicket?.id)
   const ticket = fullTicket ?? baseTicket
@@ -873,15 +1024,32 @@ function TicketDetailModal({ ticket: baseTicket, onClose, agents: allAgents }) {
 
   async function saveEdit() {
     if (!form) return
+    const payload = {}
+    if (form.title !== (ticket.title ?? '')) {
+      payload.title = form.title
+    }
+    if (form.description !== (ticket.description ?? '')) {
+      payload.description = form.description === '' ? null : form.description
+    }
+    if (form.priority !== ticket.priority) {
+      payload.priority = form.priority
+    }
+    if (form.status !== ticket.status) {
+      payload.status = form.status
+    }
+    const nextAssignee = form.assignee_id === '' ? null : Number(form.assignee_id)
+    if (nextAssignee !== (ticket.assignee_id ?? null)) {
+      payload.assignee_id = nextAssignee
+    }
+
+    if (Object.keys(payload).length === 0) {
+      setEditing(false)
+      setForm(null)
+      return
+    }
+
     try {
-      await updateTicket.mutateAsync({
-        id: ticket.id,
-        title: form.title,
-        description: form.description || undefined,
-        priority: form.priority,
-        status: form.status,
-        assignee_id: form.assignee_id ? Number(form.assignee_id) : undefined,
-      })
+      await updateTicket.mutateAsync({ id: ticket.id, ...payload })
       toast.success('Ticket updated')
       setEditing(false)
       setForm(null)
@@ -985,15 +1153,15 @@ function TicketDetailModal({ ticket: baseTicket, onClose, agents: allAgents }) {
 
         {/* Tab bar */}
         {!editing && (
-          <div className="flex border-b px-5" style={{ borderColor: 'var(--border)' }}>
-            {['details', 'performance', 'changes', 'trace'].map((tab) => (
+          <div className="flex border-b px-5 overflow-x-auto" style={{ borderColor: 'var(--border)' }}>
+            {['details', 'performance', 'changes', 'trace', 'history'].map((tab) => (
               <button key={tab} onClick={() => setActiveTab(tab)}
-                className="px-3 py-2.5 text-xs font-medium uppercase tracking-wide border-b-2 transition-colors -mb-px"
+                className="px-3 py-2.5 text-xs font-medium uppercase tracking-wide border-b-2 transition-colors -mb-px whitespace-nowrap"
                 style={{
                   borderColor: activeTab === tab ? 'var(--accent)' : 'transparent',
                   color: activeTab === tab ? 'var(--accent)' : 'var(--text-secondary)',
                 }}>
-                {tab === 'performance' ? '📊 Performance' : tab === 'changes' ? '📝 Changes' : tab === 'trace' ? '🔍 Trace' : '📋 Details'}
+                {tab === 'performance' ? '📊 Performance' : tab === 'changes' ? '📝 Changes' : tab === 'trace' ? '🔍 Trace' : tab === 'history' ? '🕓 History' : '📋 Details'}
               </button>
             ))}
           </div>
@@ -1214,6 +1382,10 @@ function TicketDetailModal({ ticket: baseTicket, onClose, agents: allAgents }) {
 
               {activeTab === 'trace' && (
                 <TraceTab ticketId={ticket.id} />
+              )}
+
+              {activeTab === 'history' && (
+                <HistoryTab ticketId={ticket.id} />
               )}
             </>
           )}

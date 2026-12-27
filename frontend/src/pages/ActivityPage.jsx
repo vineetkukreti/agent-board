@@ -13,6 +13,7 @@ import { useProjects } from '../hooks/useProjects'
 const EVENT_TYPE_OPTIONS = [
   { value: '', label: 'All Events' },
   { value: 'ticket.created',         label: 'Ticket Created' },
+  { value: 'ticket.updated',         label: 'Ticket Updated' },
   { value: 'ticket.in_progress',     label: 'Ticket Started' },
   { value: 'ticket.review',          label: 'Ticket Review' },
   { value: 'ticket.done',            label: 'Ticket Done' },
@@ -90,9 +91,9 @@ function EventRow({ event, isLast }) {
               {event.summary ?? event.event_type}
             </p>
             <div className="flex flex-wrap items-center gap-2 mt-0.5">
-              {event.agent_name && (
+              {(event.actor_name || event.agent_name) && (
                 <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                  by {event.agent_name}
+                  by {event.actor_name || event.agent_name}
                 </span>
               )}
               {event.project_name && (
