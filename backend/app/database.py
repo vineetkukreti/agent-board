@@ -28,6 +28,19 @@ def _resolved_db_path() -> Path:
     return p
 
 
+async def _ensure_schema_migrations(db: aiosqlite.Connection) -> None:
+    """Apply additive, idempotent schema migrations for existing databases."""
+    cursor = await db.execute("PRAGMA table_info(projects);")
+    project_cols = {row[1] for row in await cursor.fetchall()}
+    if "root_path" not in project_cols:
+        await db.execute("ALTER TABLE projects ADD COLUMN root_path TEXT;")
+
+    await db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_root_path "
+        "ON projects(root_path) WHERE root_path IS NOT NULL;"
+    )
+
+
 async def init_db() -> None:
     db_path = _resolved_db_path()
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -42,6 +55,8 @@ async def init_db() -> None:
             await db.executescript(schema_sql)
         else:
             raise FileNotFoundError(f"Schema file not found: {_SCHEMA_PATH}")
+
+        await _ensure_schema_migrations(db)
 
         # Seed only when agent_types table is empty
         cursor = await db.execute("SELECT COUNT(*) FROM agent_types;")

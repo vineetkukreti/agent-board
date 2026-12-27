@@ -15,10 +15,13 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -241,20 +244,65 @@ def resolve_or_create_agent(name: str, existing: dict[str, int]) -> int | None:
     return None
 
 
-def resolve_project(cwd: str) -> int | None:
-    """Find or create project from cwd path."""
-    slug = cwd.rstrip("/").split("/")[-1].lower()
-    sc, body = api("GET", "/projects/")
-    if sc == 200:
-        for p in body.get("data", []):
-            if p.get("slug", "").lower() == slug or p.get("name", "").lower() == slug:
-                return p["id"]
+def _resolve_local_root(cwd: str) -> str:
+    """Resolve cwd to its nearest git root or normalized full path."""
+    raw = (cwd or "").strip()
+    if not raw:
+        return ""
+    p = Path(os.path.realpath(raw) if os.path.exists(raw) else os.path.normpath(raw))
+    cur = p
+    while cur != cur.parent:
+        git_entry = cur / ".git"
+        if git_entry.is_dir() or git_entry.is_file():
+            return os.path.realpath(str(cur))
+        cur = cur.parent
+    return str(p)
 
-    # Create project
-    name = slug.replace("-", " ").replace("_", " ").title()
-    sc, body = api("POST", "/projects/", {"name": name, "slug": slug, "description": f"Auto-created from sprint ingest"})
-    if sc == 201:
-        return body.get("id")
+
+def resolve_project(cwd: str) -> int | None:
+    """Find or create project from cwd by canonical root path (git root or full path)."""
+    root_path = _resolve_local_root(cwd)
+    if not root_path:
+        return None
+
+    encoded = urllib.parse.urlencode({"cwd": root_path})
+    sc, body = api("GET", f"/projects/?{encoded}")
+    if sc == 200 and body.get("data"):
+        return body["data"][0]["id"]
+
+    parts = [seg for seg in root_path.replace("\\", "/").split("/") if seg]
+    leaf = parts[-1] if parts else "root"
+    base_slug = re.sub(r"[^a-z0-9]+", "-", leaf.lower()).strip("-") or "project"
+    base_name = re.sub(r"[-_]+", " ", leaf).strip().title() or "Project"
+
+    cand_name, cand_slug = base_name, base_slug
+    parents = parts[:-1]
+    for attempt in range(0, 6):
+        sc, body = api("POST", "/projects/", {
+            "name": cand_name,
+            "slug": cand_slug,
+            "root_path": root_path,
+            "description": f"Auto-created from sprint ingest ({root_path})",
+            "metadata": json.dumps({"cwd": cwd, "root_path": root_path}),
+        })
+        if sc == 201:
+            return body.get("id")
+        if sc == 409:
+            sc2, body2 = api("GET", f"/projects/?{encoded}")
+            if sc2 == 200 and body2.get("data"):
+                return body2["data"][0]["id"]
+            depth = attempt + 1
+            if depth <= len(parents):
+                ctx = "/".join(parents[-depth:])
+                ctx_slug = re.sub(r"[^a-z0-9]+", "-", "-".join([*parents[-depth:], leaf]).lower()).strip("-")
+                cand_name = f"{base_name} ({ctx})"
+                cand_slug = ctx_slug or f"{base_slug}-{depth}"
+            else:
+                h = hashlib.sha256(root_path.encode()).hexdigest()[:8]
+                cand_name = f"{base_name} ({h})"
+                cand_slug = f"{base_slug}-{h}"
+            continue
+        break
     return None
 
 

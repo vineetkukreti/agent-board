@@ -28,6 +28,12 @@ from pydantic import BaseModel
 from app.database import get_db
 from app.middleware.auth import require_auth
 from app.realtime import broadcast
+from app.services.project_identity import (
+    detect_tech_stack as _detect_tech_stack,
+    find_or_create_project_for_cwd,
+    label_from_root,
+    resolve_project_root,
+)
 
 router = APIRouter()
 
@@ -67,59 +73,21 @@ def _calc_cost(model: str, input_t: int, output_t: int, cache_read: int = 0, cac
 
 
 def _cwd_to_project_slug(cwd: str) -> str:
-    """Extract a project slug from a working directory path.
-    Handles subdirs like backend/, frontend/, src/ by going up to the project root."""
-    SUBDIR_NAMES = {"server", "client", "src", "app", "backend", "frontend", "api", "web", "packages", "libs"}
-    parts = cwd.rstrip("/").split("/")
-    slug = parts[-1].lower() if parts else "unknown"
-    # If the last part looks like a common subdir, use the parent
-    if slug in SUBDIR_NAMES and len(parts) >= 2:
-        slug = parts[-2].lower()
+    """Extract a display slug from a working directory's canonical root path."""
+    root_path, _ = resolve_project_root(cwd)
+    if not root_path:
+        return "unknown"
+    _, slug = label_from_root(root_path)
     return slug
 
 
 def _cwd_to_project_name(cwd: str) -> str:
-    """Extract a project name from a working directory path."""
-    slug = _cwd_to_project_slug(cwd)
-    return slug.replace("-", " ").replace("_", " ").title()
-
-
-def _detect_tech_stack(cwd: str) -> list[str]:
-    """Quick tech stack detection from file presence in a directory. Lightweight and fast."""
-    import os
-
-    tech = []
-    indicators = {
-        "package.json": "JavaScript/Node.js",
-        "tsconfig.json": "TypeScript",
-        "pyproject.toml": "Python",
-        "requirements.txt": "Python",
-        "setup.py": "Python",
-        "Cargo.toml": "Rust",
-        "go.mod": "Go",
-        "Gemfile": "Ruby",
-        "pom.xml": "Java",
-        "build.gradle": "Java/Gradle",
-        "Dockerfile": "Docker",
-        "docker-compose.yml": "Docker Compose",
-        "docker-compose.yaml": "Docker Compose",
-        "next.config.js": "Next.js",
-        "next.config.ts": "Next.js",
-        "next.config.mjs": "Next.js",
-        "vite.config.js": "Vite",
-        "vite.config.ts": "Vite",
-        "angular.json": "Angular",
-        "tailwind.config.js": "TailwindCSS",
-        "tailwind.config.ts": "TailwindCSS",
-    }
-    try:
-        for filename, tech_name in indicators.items():
-            if os.path.exists(os.path.join(cwd, filename)):
-                if tech_name not in tech:
-                    tech.append(tech_name)
-    except OSError:
-        pass
-    return tech
+    """Extract a display name from a working directory's canonical root path."""
+    root_path, _ = resolve_project_root(cwd)
+    if not root_path:
+        return "Unknown"
+    name, _ = label_from_root(root_path)
+    return name
 
 
 def _row_to_dict(row: aiosqlite.Row) -> dict:
@@ -303,31 +271,16 @@ async def auto_register(
         (now, agent_id),
     )
 
-    # 2. Find or create project from cwd
+    # 2. Find or create project by canonical root (git root or normalized full path)
     project_id = None
+    project_name = "Unknown"
+    project_root_path = None
     if body.cwd:
-        slug = _cwd_to_project_slug(body.cwd)
-        cursor = await db.execute("SELECT id FROM projects WHERE slug = ?", (slug,))
-        row = await cursor.fetchone()
-        if row:
-            project_id = row["id"]
-        else:
-            name = _cwd_to_project_name(body.cwd)
-            # Detect tech stack from file extensions in the cwd
-            tech_stack = _detect_tech_stack(body.cwd)
-            project_metadata = json.dumps({
-                "cwd": body.cwd,
-                "tech_stack": tech_stack,
-                "auto_registered": True,
-            })
-            description = f"Auto-detected from {body.cwd}"
-            if tech_stack:
-                description += f"\nTech stack: {', '.join(tech_stack)}"
-            cursor = await db.execute(
-                "INSERT INTO projects (name, slug, description, metadata, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (name, slug, description, project_metadata, now, now),
-            )
-            project_id = cursor.lastrowid
+        project = await find_or_create_project_for_cwd(db, body.cwd, now)
+        if project:
+            project_id = project["id"]
+            project_name = project["name"]
+            project_root_path = project.get("root_path")
 
     # 2b. Smart sprint resolution — chain of strategies
     sprint_id = await _resolve_sprint_id(db, project_id, body.task_description, body.cwd, now)
@@ -345,7 +298,6 @@ async def auto_register(
             title = raw[:80] + ('...' if len(raw) > 80 else '')
 
         # Build a rich description
-        project_name = _cwd_to_project_name(body.cwd) if body.cwd else "Unknown"
         desc_parts = [f"**Agent**: {body.agent_name}", f"**Project**: {project_name}"]
         if body.cwd:
             desc_parts.append(f"**Working Directory**: `{body.cwd}`")
@@ -376,8 +328,8 @@ async def auto_register(
     except sqlite3.IntegrityError:
         # Session already exists (UNIQUE constraint) — update it
         await db.execute(
-            "UPDATE agent_sessions SET agent_id=?, ticket_id=?, status='active' WHERE session_id=?",
-            (agent_id, ticket_id, session_id),
+            "UPDATE agent_sessions SET agent_id=?, ticket_id=?, project_id=?, cwd=?, status='active' WHERE session_id=?",
+            (agent_id, ticket_id, project_id, body.cwd, session_id),
         )
         cursor = await db.execute("SELECT id FROM agent_sessions WHERE session_id=?", (session_id,))
         row = await cursor.fetchone()
@@ -396,6 +348,7 @@ async def auto_register(
     return {
         "agent_id": agent_id,
         "project_id": project_id,
+        "project_root_path": project_root_path,
         "ticket_id": ticket_id,
         "session_id": session_id,
         "db_session_id": db_session_id,
