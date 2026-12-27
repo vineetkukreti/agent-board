@@ -362,6 +362,19 @@ API key resolution order:
 
 ---
 
+## Running the Tests
+
+```bash
+cd backend
+source venv/bin/activate
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+Each test gets its own temporary SQLite file, so your local board is never touched and no server needs to be running.
+
+---
+
 ## Pull Request Guidelines
 
 - **Target branch:** `main`

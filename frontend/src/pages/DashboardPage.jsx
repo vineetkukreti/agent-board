@@ -209,7 +209,9 @@ export default function DashboardPage() {
             />
             <StatCard
               icon={<Layers size={20} />}
-              label="Active Sessions"
+              label={tracking?.lost_contact_sessions
+                ? `Active Sessions (${tracking.lost_contact_sessions} lost contact)`
+                : 'Active Sessions'}
               value={tracking?.active_sessions ?? 0}
               color="var(--accent)"
             />

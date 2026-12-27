@@ -473,6 +473,22 @@ Interactive API documentation:
 http://localhost:8001/docs
 ```
 
+### Session Status
+
+| Status | Meaning |
+| --- | --- |
+| `active` | Started, and heard from in the last hour. |
+| `lost_contact` | Started and never ended, but silent for an hour. The agent may have crashed, or one tool call may be taking very long. |
+| `completed` | The agent reported that it finished. This also closes the ticket. |
+| `error` | The agent reported a failure. The ticket stays open. |
+
+- Registering a session and logging a tool event both count as contact. `last_event_at` holds the time of the latest one, as recorded by the server. Events buffered while the backend was down count from the moment they arrive.
+- `lost_contact` is worked out when you read a session. It is never stored, and it changes neither the ticket nor the costs. The next event makes the session `active` again, and a late end report is recorded as usual.
+- An event that arrives after a session's reported end is logged but doesn't reopen it.
+- `GET /tracking/sessions?status_filter=lost_contact` lists the silent sessions. `GET /tracking/overview` counts them in `lost_contact_sessions`, separately from `active_sessions`.
+
+Older versions marked every session `completed` one hour after it started, even while the agent was working. The backend undoes those endings when it starts. Restart the flush daemon as well when you upgrade, because an old one keeps closing sessions.
+
 ## Realtime Updates
 
 The backend mounts Socket.IO alongside FastAPI. The frontend uses `useSocket()` at the app root to listen for server events and invalidate React Query caches.
@@ -639,6 +655,13 @@ Check:
 3. `/tmp/agent-board-tool-buffer.jsonl` is being drained.
 4. Browser is pointed at the correct API base URL.
 5. CORS allows the frontend origin.
+
+### A session shows "lost contact"
+
+The board has had no tool event from it for an hour. Check:
+
+1. The agent is still running. If it crashed, its ticket is still `in_progress`: reassign or close it yourself.
+2. Its events are arriving (see the section above). Once they do, the session goes back to `active` by itself.
 
 ### Port conflict
 

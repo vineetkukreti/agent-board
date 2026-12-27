@@ -597,6 +597,7 @@ function SessionTimeline({ sessions }) {
     completed: { bg: 'rgba(16,185,129,0.2)', color: 'var(--success)' },
     active: { bg: 'rgba(59,130,246,0.2)', color: 'var(--accent)' },
     error: { bg: 'rgba(239,68,68,0.2)', color: 'var(--danger)' },
+    lost_contact: { bg: 'rgba(245,158,11,0.2)', color: 'var(--warning)' },
   }
   return (
     <div>
@@ -618,8 +619,9 @@ function SessionTimeline({ sessions }) {
             return (
               <div key={i} className="flex items-center gap-2 text-xs rounded-md px-2 py-1.5"
                 style={{ backgroundColor: 'var(--bg-primary)' }}>
-                <span className="px-1.5 py-0.5 rounded text-[10px] font-medium" style={{ backgroundColor: sc.bg, color: sc.color }}>
-                  {s.status}
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-medium" style={{ backgroundColor: sc.bg, color: sc.color }}
+                  title={s.last_event_at ? `Last event: ${s.last_event_at} UTC` : undefined}>
+                  {s.status.replace('_', ' ')}
                 </span>
                 <span style={{ color: 'var(--text-secondary)' }}>
                   {s.started_at ? new Date(s.started_at).toLocaleTimeString() : '—'}

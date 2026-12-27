@@ -242,7 +242,8 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     summary            TEXT,
     metadata           TEXT    DEFAULT '{}',
     started_at         TEXT    NOT NULL DEFAULT (datetime('now')),
-    ended_at           TEXT
+    ended_at           TEXT,
+    last_event_at      TEXT    -- last registration or tool event; see services/session_status.py
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_sid      ON agent_sessions(session_id);
