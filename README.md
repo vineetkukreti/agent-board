@@ -102,6 +102,8 @@ You spawn an agent via Claude Code
   → when the agent finishes, the ticket is marked done
 ```
 
+To assign a ticket to a sprint, include a reference such as `Sprint 2, Task T3` in the task description. The board looks for the first reference in the current project, ignoring case and matching the whole number. For example, `SPRINT_1` matches `Sprint 1 — API` and skips `Sprint 10`. If several sprints match, the newest wins. If none match, the ticket stays outside a sprint and its description explains why. Tasks without a reference keep automatic sprint assignment.
+
 To install the hooks:
 
 ```bash
