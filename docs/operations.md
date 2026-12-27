@@ -40,7 +40,7 @@ Gracefully shuts down all components:
 - Sends `SIGTERM` to each process and waits up to 5s
 - Falls back to `SIGKILL` if a process doesn't exit
 - Cleans up any straggler processes on ports 8001/5174
-- Removes temp files (`/tmp/agent-board-tool-buffer.jsonl`, PID files)
+- Removes PID files and preserves queued tool events for the next start
 
 ### `./agent-board.sh restart`
 
@@ -208,15 +208,28 @@ python3 tools/seed_agents.py
 ### Flush daemon not sending events
 
 ```bash
-# Check if buffer file has data
-cat /tmp/agent-board-tool-buffer.jsonl
-
-# Check flush daemon logs
-cat /tmp/agent-board-logs/flush.log
-
-# Check if server is accepting tracking data
-curl -s http://localhost:8001/api/v1/tracking/tool-usage
+# Count queued records without printing commands or paths
+wc -l /tmp/agent-board-tool-buffer.jsonl
+tail -n 30 /tmp/agent-board-logs/flush.log
 ```
+
+Stop and restart preserve the queue. The next daemon retries it on the next
+flush cycle. The queue lives in `/tmp`, so a reboot or system cleanup can
+still remove it. Treat its contents as sensitive.
+
+Update `track_tools.sh` and `flush_daemon.py` together and restart the daemon.
+Both use the buffer's `.lock` file to coordinate writes. A separate
+`.flush.lock` keeps two daemons from sending the same batch concurrently.
+Leave both files in place while hooks or daemons are running.
+
+The daemon removes the uploaded prefix only after the API acknowledges the
+full event count. Events appended during upload wait for the next cycle.
+A timeout, partial acknowledgment or local write failure leaves the batch
+queued. If the server already committed those events, retrying can duplicate
+them. Repeated HTTP 422 errors require checking the queued records locally.
+
+Run the isolated hook tests from the repository root with Python 3.11+
+using `python3 -m unittest discover -s hooks/tests -v`.
 
 ### Force kill everything
 
