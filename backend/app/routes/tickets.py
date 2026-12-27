@@ -7,6 +7,9 @@ GET  /{id}                      — single ticket with comments and blockers
 PUT  /{id}                      — update ticket fields
 DELETE /{id}                    — admin only
 
+History:
+  GET  /{id}/history            — field-level edit history and diffs
+
 Lifecycle:
   POST /{id}/start
   POST /{id}/block
@@ -30,15 +33,22 @@ Bulk:
 
 from __future__ import annotations
 
-from typing import Optional
+import json
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 import aiosqlite
 from app.database import get_db
 from app.middleware.auth import get_current_admin, require_auth
 from app.services.activity_service import log_activity
+from app.services.ticket_audit import (
+    build_history_entry,
+    collect_referenced_ids,
+    compute_field_changes,
+    resolve_actor,
+)
 
 router = APIRouter()
 
@@ -103,6 +113,13 @@ class TicketUpdate(BaseModel):
     metadata: Optional[str] = None
     close_summary: Optional[str] = None
 
+    @field_validator("assignee_id", "sprint_id", "parent_id", mode="before")
+    @classmethod
+    def _empty_str_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str) and value.strip() == "":
+            return None
+        return value
+
 
 class BlockBody(BaseModel):
     reason: str
@@ -124,7 +141,14 @@ class BlockerCreate(BaseModel):
 
 class BulkAssign(BaseModel):
     ticket_ids: list[int]
-    assignee_id: int
+    assignee_id: Optional[int] = None
+
+    @field_validator("assignee_id", mode="before")
+    @classmethod
+    def _empty_str_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str) and value.strip() == "":
+            return None
+        return value
 
 
 class BulkStatus(BaseModel):
@@ -182,16 +206,18 @@ async def create_ticket(
             ),
         )
         row = await cursor.fetchone()
+        actor = resolve_actor(_current)
         await log_activity(
             db,
             event_type="ticket.created",
             entity_type="ticket",
             entity_id=row["id"],
-            agent_id=body.reporter_id,
+            agent_id=body.reporter_id if body.reporter_id is not None else actor["agent_id"],
             project_id=body.project_id,
             old_value=None,
             new_value=body.title,
             summary=f"Ticket '{body.title}' created in project #{body.project_id}",
+            actor_name=actor["name"],
         )
         await db.commit()
     except HTTPException:
@@ -337,63 +363,97 @@ async def update_ticket(
     ticket_id: int,
     body: TicketUpdate,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    current=Depends(require_auth),
 ):
     cursor = await db.execute(
-        "SELECT id, project_id FROM tickets WHERE id = ?", (ticket_id,)
+        "SELECT id, title, description, status, priority, project_id, assignee_id, "
+        "reporter_id, sprint_id, parent_id, tags, close_summary, closed_at, "
+        "metadata, created_at, updated_at FROM tickets WHERE id = ?",
+        (ticket_id,),
     )
     ticket = await cursor.fetchone()
     if ticket is None:
         raise HTTPException(status_code=404, detail="Ticket not found")
 
-    updates: dict = {}
-    if body.title is not None:
-        updates["title"] = body.title
-    if body.description is not None:
-        updates["description"] = body.description
-    if body.status is not None:
+    provided = body.model_fields_set
+    if not provided:
+        raise HTTPException(status_code=422, detail="No fields to update")
+
+    candidate_updates: dict[str, Any] = {}
+    if "title" in provided:
+        if body.title is None or not body.title.strip():
+            raise HTTPException(status_code=422, detail="title cannot be empty")
+        candidate_updates["title"] = body.title
+    if "description" in provided:
+        candidate_updates["description"] = body.description
+    if "status" in provided:
         valid_statuses = {"todo", "in_progress", "review", "done", "blocked", "cancelled"}
         if body.status not in valid_statuses:
             raise HTTPException(status_code=422, detail=f"status must be one of {valid_statuses}")
-        updates["status"] = body.status
-    if body.priority is not None:
+        candidate_updates["status"] = body.status
+    if "priority" in provided:
         valid = {"p0", "p1", "p2", "p3"}
         if body.priority not in valid:
             raise HTTPException(status_code=422, detail=f"priority must be one of {valid}")
-        updates["priority"] = body.priority
-    if body.assignee_id is not None:
-        updates["assignee_id"] = body.assignee_id
-    if body.sprint_id is not None:
-        updates["sprint_id"] = body.sprint_id
-    if body.parent_id is not None:
-        updates["parent_id"] = body.parent_id
-    if body.tags is not None:
-        updates["tags"] = body.tags
-    if body.metadata is not None:
-        updates["metadata"] = body.metadata
-    if body.close_summary is not None:
-        updates["close_summary"] = body.close_summary
+        candidate_updates["priority"] = body.priority
+    if "assignee_id" in provided:
+        if body.assignee_id is not None:
+            a_cursor = await db.execute(
+                "SELECT id FROM agents WHERE id = ?", (body.assignee_id,)
+            )
+            if await a_cursor.fetchone() is None:
+                raise HTTPException(status_code=404, detail="Assignee agent not found")
+        candidate_updates["assignee_id"] = body.assignee_id
+    if "sprint_id" in provided:
+        if body.sprint_id is not None:
+            s_cursor = await db.execute(
+                "SELECT id FROM sprints WHERE id = ?", (body.sprint_id,)
+            )
+            if await s_cursor.fetchone() is None:
+                raise HTTPException(status_code=404, detail="Sprint not found")
+        candidate_updates["sprint_id"] = body.sprint_id
+    if "parent_id" in provided:
+        if body.parent_id is not None:
+            if body.parent_id == ticket_id:
+                raise HTTPException(status_code=422, detail="Ticket cannot be its own parent")
+            p_cursor = await db.execute(
+                "SELECT id FROM tickets WHERE id = ?", (body.parent_id,)
+            )
+            if await p_cursor.fetchone() is None:
+                raise HTTPException(status_code=404, detail="Parent ticket not found")
+        candidate_updates["parent_id"] = body.parent_id
+    if "tags" in provided:
+        candidate_updates["tags"] = body.tags if body.tags is not None else "[]"
+    if "metadata" in provided:
+        candidate_updates["metadata"] = body.metadata if body.metadata is not None else "{}"
+    if "close_summary" in provided:
+        candidate_updates["close_summary"] = body.close_summary
 
-    if not updates:
-        raise HTTPException(status_code=422, detail="No fields to update")
+    before = row_to_dict(ticket)
+    changed_updates, old_values, new_values = compute_field_changes(before, candidate_updates)
 
-    set_parts = [f"{k} = ?" for k in updates] + ["updated_at = datetime('now')"]
-    set_clause = ", ".join(set_parts)
-    values = list(updates.values()) + [ticket_id]
+    if changed_updates:
+        set_parts = [f"{k} = ?" for k in changed_updates] + ["updated_at = datetime('now')"]
+        set_clause = ", ".join(set_parts)
+        values = list(changed_updates.values()) + [ticket_id]
 
-    await db.execute(f"UPDATE tickets SET {set_clause} WHERE id = ?", values)
-    await log_activity(
-        db,
-        event_type="ticket.updated",
-        entity_type="ticket",
-        entity_id=ticket_id,
-        agent_id=None,
-        project_id=ticket["project_id"],
-        old_value=None,
-        new_value=str(updates),
-        summary=f"Ticket #{ticket_id} updated",
-    )
-    await db.commit()
+        actor = resolve_actor(current)
+        changed_list = ", ".join(changed_updates.keys())
+
+        await db.execute(f"UPDATE tickets SET {set_clause} WHERE id = ?", values)
+        await log_activity(
+            db,
+            event_type="ticket.updated",
+            entity_type="ticket",
+            entity_id=ticket_id,
+            agent_id=actor["agent_id"],
+            project_id=ticket["project_id"],
+            old_value=json.dumps(old_values),
+            new_value=json.dumps(new_values),
+            summary=f"Ticket #{ticket_id} updated by {actor['name']}: {changed_list}",
+            actor_name=actor["name"],
+        )
+        await db.commit()
 
     cursor = await db.execute(
         "SELECT id, title, description, status, priority, project_id, assignee_id, "
@@ -402,6 +462,76 @@ async def update_ticket(
         (ticket_id,),
     )
     return row_to_dict(await cursor.fetchone())
+
+
+@router.get("/{ticket_id}/history")
+async def get_ticket_history(
+    ticket_id: int,
+    page: int = Query(1, ge=1),
+    per_page: int = Query(50, ge=1, le=200),
+    db: aiosqlite.Connection = Depends(get_db),
+):
+    cursor = await db.execute("SELECT id FROM tickets WHERE id = ?", (ticket_id,))
+    if await cursor.fetchone() is None:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+
+    count_cursor = await db.execute(
+        "SELECT COUNT(*) as cnt FROM activity_log "
+        "WHERE entity_type = 'ticket' AND entity_id = ?",
+        (ticket_id,),
+    )
+    total = (await count_cursor.fetchone())["cnt"]
+
+    offset = (page - 1) * per_page
+    cursor = await db.execute(
+        """
+        SELECT al.id, al.event_type, al.entity_type, al.entity_id,
+               al.agent_id, al.actor_name, al.project_id,
+               al.old_value, al.new_value, al.summary, al.created_at,
+               a.display_name as agent_name
+        FROM activity_log al
+        LEFT JOIN agents a ON a.id = al.agent_id
+        WHERE al.entity_type = 'ticket' AND al.entity_id = ?
+        ORDER BY al.created_at DESC, al.id DESC
+        LIMIT ? OFFSET ?
+        """,
+        (ticket_id, per_page, offset),
+    )
+    rows = [row_to_dict(r) for r in await cursor.fetchall()]
+
+    agent_ids, sprint_ids = collect_referenced_ids(rows)
+    agent_names: dict[int, str] = {}
+    if agent_ids:
+        placeholders = ",".join("?" * len(agent_ids))
+        a_cursor = await db.execute(
+            f"SELECT id, display_name, name FROM agents WHERE id IN ({placeholders})",
+            list(agent_ids),
+        )
+        for a in await a_cursor.fetchall():
+            agent_names[a["id"]] = a["display_name"] or a["name"]
+
+    sprint_names: dict[int, str] = {}
+    if sprint_ids:
+        placeholders = ",".join("?" * len(sprint_ids))
+        s_cursor = await db.execute(
+            f"SELECT id, name FROM sprints WHERE id IN ({placeholders})",
+            list(sprint_ids),
+        )
+        for s in await s_cursor.fetchall():
+            sprint_names[s["id"]] = s["name"]
+
+    history = [build_history_entry(r, agent_names, sprint_names) for r in rows]
+
+    return {
+        "ticket_id": ticket_id,
+        "data": history,
+        "pagination": {
+            "page": page,
+            "per_page": per_page,
+            "total": total,
+            "pages": max(1, -(-total // per_page)),
+        },
+    }
 
 
 @router.delete("/{ticket_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -436,6 +566,7 @@ async def _transition(
     db: aiosqlite.Connection,
     extra_fields: Optional[dict] = None,
     agent_id: Optional[int] = None,
+    actor_name: Optional[str] = None,
 ) -> dict:
     cursor = await db.execute(
         "SELECT id, status, project_id, title FROM tickets WHERE id = ?",
@@ -469,6 +600,7 @@ async def _transition(
         old_value=ticket["status"],
         new_value=target_status,
         summary=f"Ticket #{ticket_id} '{ticket['title']}' moved to {target_status}",
+        actor_name=actor_name,
     )
     await db.commit()
 
@@ -484,9 +616,12 @@ async def _transition(
 async def start_ticket(
     ticket_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    current=Depends(require_auth),
 ):
-    return await _transition(ticket_id, "in_progress", db)
+    actor = resolve_actor(current)
+    return await _transition(
+        ticket_id, "in_progress", db, agent_id=actor["agent_id"], actor_name=actor["name"]
+    )
 
 
 @router.post("/{ticket_id}/block")
@@ -494,9 +629,12 @@ async def block_ticket(
     ticket_id: int,
     body: BlockBody,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    current=Depends(require_auth),
 ):
-    result = await _transition(ticket_id, "blocked", db)
+    actor = resolve_actor(current)
+    result = await _transition(
+        ticket_id, "blocked", db, agent_id=actor["agent_id"], actor_name=actor["name"]
+    )
 
     # Insert blocker record
     await db.execute(
@@ -514,24 +652,30 @@ async def block_ticket(
 async def unblock_ticket(
     ticket_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    current=Depends(require_auth),
 ):
+    actor = resolve_actor(current)
     # Resolve all active blockers for this ticket
     await db.execute(
         "UPDATE blockers SET status = 'resolved', resolved_at = datetime('now') "
         "WHERE ticket_id = ? AND status = 'active'",
         (ticket_id,),
     )
-    return await _transition(ticket_id, "in_progress", db)
+    return await _transition(
+        ticket_id, "in_progress", db, agent_id=actor["agent_id"], actor_name=actor["name"]
+    )
 
 
 @router.post("/{ticket_id}/review")
 async def review_ticket(
     ticket_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    current=Depends(require_auth),
 ):
-    return await _transition(ticket_id, "review", db)
+    actor = resolve_actor(current)
+    return await _transition(
+        ticket_id, "review", db, agent_id=actor["agent_id"], actor_name=actor["name"]
+    )
 
 
 @router.post("/{ticket_id}/done")
@@ -539,12 +683,20 @@ async def done_ticket(
     ticket_id: int,
     close_summary: Optional[str] = None,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    current=Depends(require_auth),
 ):
+    actor = resolve_actor(current)
     extra: dict = {"closed_at": "datetime('now')"}
     if close_summary:
         extra["close_summary"] = close_summary
-    return await _transition(ticket_id, "done", db, extra_fields=extra)
+    return await _transition(
+        ticket_id,
+        "done",
+        db,
+        extra_fields=extra,
+        agent_id=actor["agent_id"],
+        actor_name=actor["name"],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -737,27 +889,51 @@ async def resolve_blocker(
 async def bulk_assign(
     body: BulkAssign,
     db: aiosqlite.Connection = Depends(get_db),
-    _current=Depends(require_auth),
+    current=Depends(require_auth),
 ):
     if not body.ticket_ids:
         raise HTTPException(status_code=422, detail="ticket_ids cannot be empty")
 
-    # Verify assignee exists
-    cursor = await db.execute(
-        "SELECT id FROM agents WHERE id = ?", (body.assignee_id,)
-    )
-    if await cursor.fetchone() is None:
-        raise HTTPException(status_code=404, detail="Assignee agent not found")
+    # Verify assignee exists when assigning (None unassigns)
+    if body.assignee_id is not None:
+        cursor = await db.execute(
+            "SELECT id FROM agents WHERE id = ?", (body.assignee_id,)
+        )
+        if await cursor.fetchone() is None:
+            raise HTTPException(status_code=404, detail="Assignee agent not found")
 
     placeholders = ",".join("?" * len(body.ticket_ids))
+    existing_cursor = await db.execute(
+        f"SELECT id, project_id, assignee_id FROM tickets WHERE id IN ({placeholders})",
+        body.ticket_ids,
+    )
+    existing_tickets = await existing_cursor.fetchall()
+
     await db.execute(
         f"UPDATE tickets SET assignee_id = ?, updated_at = datetime('now') "
         f"WHERE id IN ({placeholders})",
         [body.assignee_id, *body.ticket_ids],
     )
+
+    actor = resolve_actor(current)
+    for t in existing_tickets:
+        if t["assignee_id"] != body.assignee_id:
+            await log_activity(
+                db,
+                event_type="ticket.updated",
+                entity_type="ticket",
+                entity_id=t["id"],
+                agent_id=actor["agent_id"],
+                project_id=t["project_id"],
+                old_value=json.dumps({"assignee_id": t["assignee_id"]}),
+                new_value=json.dumps({"assignee_id": body.assignee_id}),
+                summary=f"Ticket #{t['id']} updated by {actor['name']}: assignee_id",
+                actor_name=actor["name"],
+            )
+
     await db.commit()
 
-    return {"updated": len(body.ticket_ids), "assignee_id": body.assignee_id}
+    return {"updated": len(existing_tickets), "assignee_id": body.assignee_id}
 
 
 @router.post("/bulk/status")
