@@ -66,24 +66,67 @@ def log(msg: str) -> None:
     print(line, flush=True)
 
 
-def _find_or_create_project(base_url: str, token: str, slug: str, name: str, description: str, metadata: dict) -> int | None:
-    """Find a project by slug, or create it. Returns project_id."""
-    sc, body = _get(f"{base_url}/api/v1/projects/")
-    if sc == 200:
-        for p in body.get("data", []):
-            if p.get("slug", "").lower() == slug.lower():
-                return p["id"]
+import urllib.parse
 
-    # Create project
-    payload = {
-        "name": name,
-        "slug": slug,
-        "description": description,
-        "metadata": json.dumps(metadata),
-    }
-    sc, body = _post(f"{base_url}/api/v1/projects/", payload, token)
-    if sc == 201:
-        return body.get("id")
+
+def _disambiguate_label(root_path: str, base_name: str, base_slug: str, attempt: int) -> tuple[str, str]:
+    """Generate a disambiguated (name, slug) when another project already uses base_name/base_slug."""
+    parts = [p for p in root_path.replace("\\", "/").split("/") if p]
+    parents = parts[:-1]
+    if 1 <= attempt <= len(parents):
+        ctx = "/".join(parents[-attempt:])
+        ctx_slug = "-".join(parents[-attempt:]).lower().replace("_", "-").replace(" ", "-")
+        return f"{base_name} ({ctx})", f"{ctx_slug}-{base_slug}"
+    import hashlib
+    h = hashlib.sha256(root_path.encode()).hexdigest()[:8]
+    return f"{base_name} ({h})", f"{base_slug}-{h}"
+
+
+def _find_or_create_project(
+    base_url: str,
+    token: str,
+    slug: str,
+    name: str,
+    description: str,
+    metadata: dict,
+    root_path: str | None = None,
+) -> int | None:
+    """Find a project by canonical root path (via ?cwd=), or create it. Returns project_id."""
+    if root_path:
+        encoded = urllib.parse.urlencode({"cwd": root_path})
+        sc, body = _get(f"{base_url}/api/v1/projects/?{encoded}")
+        if sc == 200 and body.get("data"):
+            return body["data"][0]["id"]
+    else:
+        sc, body = _get(f"{base_url}/api/v1/projects/")
+        if sc == 200:
+            for p in body.get("data", []):
+                if p.get("slug", "").lower() == slug.lower():
+                    return p["id"]
+
+    # Create project, disambiguating name/slug if another project uses the same folder name
+    cand_name, cand_slug = name, slug
+    for attempt in range(0, 6):
+        payload = {
+            "name": cand_name,
+            "slug": cand_slug,
+            "description": description,
+            "metadata": json.dumps(metadata),
+        }
+        if root_path:
+            payload["root_path"] = root_path
+        sc, body = _post(f"{base_url}/api/v1/projects/", payload, token)
+        if sc == 201:
+            return body.get("id")
+        if sc == 409 and root_path:
+            # Re-check in case of race or collision on root_path
+            encoded = urllib.parse.urlencode({"cwd": root_path})
+            sc2, body2 = _get(f"{base_url}/api/v1/projects/?{encoded}")
+            if sc2 == 200 and body2.get("data"):
+                return body2["data"][0]["id"]
+            cand_name, cand_slug = _disambiguate_label(root_path, name, slug, attempt + 1)
+            continue
+        break
     return None
 
 
@@ -181,8 +224,10 @@ def enrich_project(base_url: str, token: str, project_cwd: str) -> dict:
         "auto_enriched": True,
     }
 
-    # Find or create project
-    project_id = _find_or_create_project(base_url, token, slug, name, description, metadata)
+    # Find or create project by canonical root path
+    project_id = _find_or_create_project(
+        base_url, token, slug, name, description, metadata, root_path=project_cwd
+    )
     if not project_id:
         log(f"  Could not find/create project for {slug}")
         return stats

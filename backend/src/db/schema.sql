@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS projects (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     name          TEXT    NOT NULL UNIQUE,
     slug          TEXT    NOT NULL UNIQUE,
+    root_path     TEXT,
     description   TEXT,
     status        TEXT    NOT NULL DEFAULT 'active'
                           CHECK(status IN ('active','archived','paused')),

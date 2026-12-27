@@ -161,6 +161,23 @@ Use projects to:
 - Separate active products from archived work.
 - Review project-specific status.
 
+#### How projects are identified automatically
+
+When an agent auto-registers from a working directory (`cwd`), Agent Board identifies the project by its **canonical root path** (`root_path`), not by folder name alone:
+
+1. If `cwd` is inside a Git repository (directory or worktree/submodule with a `.git` marker), Agent Board walks up to the Git root and uses that path as `root_path`. Subdirectories such as `backend/app` and `frontend/src` inside the same repository stay in the same project.
+2. If there is no Git repository, Agent Board uses the normalized full `cwd` path as `root_path`. Two different paths with the same folder name (for example `/w/client-one/website` and `/w/client-two/website`, or `/w/shop/backend/app` and `/w/bank/backend/app`) remain separate projects with separate tickets, sprints, and costs.
+3. The folder name is used only as a human-readable display label. When two distinct roots share a folder name, the newer project is automatically disambiguated with parent directory context (for example `Website (client-two)`).
+
+You can also bind a manually created project to a directory by setting `root_path` on `POST /api/v1/projects/` or `PUT /api/v1/projects/{id}`, or look up the matching project with `GET /api/v1/projects/?cwd=/path/to/dir`.
+
+#### Detecting and splitting legacy mixed projects
+
+Databases created before canonical `root_path` tracking may already have projects where sessions from two unrelated directories were combined under one folder name.
+
+- **List likely mix-ups:** `GET /api/v1/projects/mixups` (authenticated) inspects recorded session `cwd` values and stored project paths, listing every project whose sessions span multiple distinct canonical roots along with per-root session counts, ticket counts, and costs.
+- **Split a mixed project:** Once you review a mix-up and decide how to separate it, call `POST /api/v1/projects/{id}/split` (admin or lead role) with `{"root_path": "/path/to/separate"}` (and optionally `target_project_id`, `name`, or `slug`). Matching sessions and their unambiguous tickets are moved to the target project, dangling sprint links on moved tickets are cleared, and any tickets shared across remaining sessions stay on the source project and are returned in `shared_ticket_ids`.
+
 ### Sprints
 
 Sprints provide delivery cycles.

@@ -57,3 +57,4 @@ Frontend folders:
 - Keep generated media and marketing assets in `marketing-video-launch/`; do not import those files into runtime app code.
 - Verify frontend changes with `npm run build` from `frontend/`.
 - Verify backend imports with `python -m compileall app` from `backend/`.
+- Run backend tests from `backend/` after installing `requirements-dev.txt`: `pytest`.
