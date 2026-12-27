@@ -196,7 +196,6 @@ do_stop() {
   kill_by_port $CLIENT_PORT
 
   # Clean up temp files
-  rm -f /tmp/agent-board-tool-buffer.jsonl
   rm -f /tmp/agent-board-flush-daemon.pid
 
   echo ""

@@ -14,6 +14,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import fcntl
+import tempfile
 import json
 import os
 import signal
@@ -70,59 +72,70 @@ def post_events(api_key: str, events: list[dict]) -> bool:
         )
         with urllib.request.urlopen(req, timeout=10) as resp:
             result = json.loads(resp.read().decode())
-            return result.get("logged", 0) > 0
+            return result.get("logged") == len(events)
     except Exception as e:
         log(f"POST failed: {e}")
         return False
 
 
-def read_buffer() -> tuple[str, list[dict]]:
-    """Read all lines from buffer. Returns (raw_content, parsed_events)."""
+def parse_events(content: bytes) -> list[dict]:
+    events = []
+    for line in content.strip().splitlines():
+        try:
+            raw = json.loads(line)
+            # Convert buffer format to API format
+            event = {
+                "session_id": raw.get("session_id", ""),
+                "tool_name": raw.get("tool", ""),
+                "file_path": raw.get("file_path") or None,
+                "command": raw.get("command") or None,
+                "lines_added": raw.get("lines_added", 0),
+                "lines_removed": raw.get("lines_removed", 0),
+                "is_error": raw.get("is_error", False),
+                "error_message": raw.get("error_msg") or None,
+            }
+            events.append(event)
+        except json.JSONDecodeError:
+            continue
+
+    return events
+
+
+def flush_once(api_key: str) -> None:
+    """Serialize consumers, but let hooks append throughout the HTTP request."""
     if not BUFFER_FILE.exists():
-        return "", []
+        return
+    with open(str(BUFFER_FILE) + ".flush.lock", "a") as consumer:
+        try:
+            fcntl.flock(consumer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
 
-    try:
-        content = BUFFER_FILE.read_text()
-        if not content.strip():
-            return "", []
+        # Writers must lock before opening the buffer since we replace its inode.
+        with open(str(BUFFER_FILE) + ".lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            snapshot = BUFFER_FILE.read_bytes()
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
-        events = []
-        for line in content.strip().splitlines():
-            try:
-                raw = json.loads(line)
-                # Convert buffer format to API format
-                event = {
-                    "session_id": raw.get("session_id", ""),
-                    "tool_name": raw.get("tool", ""),
-                    "file_path": raw.get("file_path") or None,
-                    "command": raw.get("command") or None,
-                    "lines_added": raw.get("lines_added", 0),
-                    "lines_removed": raw.get("lines_removed", 0),
-                    "is_error": raw.get("is_error", False),
-                    "error_message": raw.get("error_msg") or None,
-                }
-                events.append(event)
-            except json.JSONDecodeError:
-                continue
+            events = parse_events(snapshot)
+            if not events:
+                return
+            if not post_events(api_key, events):
+                log(f"Failed to flush {len(events)} events — will retry")
+                return
 
-        return content, events
-    except Exception as e:
-        log(f"Buffer read error: {e}")
-        return "", []
-
-
-def clear_buffer(old_content: str) -> None:
-    """Clear only the content we already read — preserve any new lines appended since."""
-    try:
-        current = BUFFER_FILE.read_text()
-        if current == old_content:
-            BUFFER_FILE.write_text("")
-        else:
-            # New events were appended while we were posting — keep them
-            remaining = current[len(old_content):]
-            BUFFER_FILE.write_text(remaining)
-    except Exception:
-        pass
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            current = BUFFER_FILE.read_bytes()
+            if not current.startswith(snapshot):
+                log("Buffer changed during delivery — leaving it untouched")
+                return
+            # A failed rewrite must leave the original queue intact.
+            with tempfile.TemporaryDirectory(dir=BUFFER_FILE.parent) as directory:
+                replacement = Path(directory) / "remaining"
+                replacement.write_bytes(current[len(snapshot):])
+                replacement.chmod(0o600)
+                os.replace(replacement, BUFFER_FILE)
+        log(f"Flushed {len(events)} tool events")
 
 
 STALENESS_INTERVAL = 60  # Check staleness every 60 seconds
@@ -163,13 +176,7 @@ def run_loop():
 
     while True:
         try:
-            raw_content, events = read_buffer()
-            if events:
-                if post_events(HOOK_API_KEY, events):
-                    clear_buffer(raw_content)
-                    log(f"Flushed {len(events)} tool events")
-                else:
-                    log(f"Failed to flush {len(events)} events — will retry")
+            flush_once(HOOK_API_KEY)
 
             # Periodically mark stale agents as offline
             staleness_counter += INTERVAL

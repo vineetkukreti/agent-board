@@ -295,5 +295,13 @@ fi
 
 # ── All other tools: fast buffer append ──────────────────────────────────────
 
-echo "$RESULT" >> "$BUFFER" 2>/dev/null || true
+# Lock the stable sidecar before opening the file the daemon replaces.
+python3 -c '
+import fcntl, os, sys
+os.umask(0o077)
+with open(sys.argv[1] + ".lock", "a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    with open(sys.argv[1], "a") as buffer:
+        buffer.write(sys.stdin.read())
+' "$BUFFER" <<< "$RESULT" || log "Tool buffer append failed"
 exit 0
