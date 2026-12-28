@@ -17,6 +17,9 @@ cd backend && source venv/bin/activate && python run.py
 
 # Client
 cd frontend && npm run dev
+
+# Backend tests
+cd backend && pip install -r requirements-dev.txt && python -m pytest
 ```
 
 ## API

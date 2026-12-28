@@ -313,11 +313,12 @@ CREATE TABLE IF NOT EXISTS admin_users (
 );
 
 CREATE TABLE IF NOT EXISTS admin_sessions (
-    token         TEXT    PRIMARY KEY,
+    token         TEXT    PRIMARY KEY,  -- SHA-256 hash, never the token itself
     admin_id      INTEGER NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
     username      TEXT    NOT NULL,
     role          TEXT    NOT NULL DEFAULT 'admin',
-    created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+    created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+    last_used_at  TEXT    -- empty only in rows written by older versions
 );
 
 CREATE TABLE IF NOT EXISTS webhooks (
