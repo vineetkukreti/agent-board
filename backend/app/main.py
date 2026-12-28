@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from app.database import init_db
 from app.realtime import sio_app
 from app.routing import register_api_routes
+from app.services.session_store import prepare_sessions
 
 load_dotenv()
 
@@ -29,6 +30,7 @@ async def lifespan(app: FastAPI):
     logger.info("Starting Agent Board API — initializing database…")
     try:
         await init_db()
+        prepare_sessions()
         logger.info("Database initialized successfully.")
     except Exception as exc:
         logger.error(f"Failed to initialize database: {exc}")

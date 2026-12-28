@@ -34,6 +34,7 @@ from app.middleware.auth import (
     update_sessions_for_user,
     verify_password,
 )
+from app.services.session_store import hash_token
 
 router = APIRouter()
 _bearer = HTTPBearer(auto_error=False)
@@ -231,6 +232,7 @@ async def update_user(
     user_id: int,
     body: UpdateUserRequest,
     current: dict = Depends(require_admin),
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(_bearer),
     db: aiosqlite.Connection = Depends(get_db),
 ):
     # Verify user exists
@@ -283,6 +285,13 @@ async def update_user(
     await db.execute(
         f"UPDATE admin_users SET {set_clause} WHERE id = ?", values
     )
+    if body.password is not None:
+        # End this user's other logins together with the change, so an old login
+        # can't outlive the old password. The login making the request stays.
+        await db.execute(
+            "DELETE FROM admin_sessions WHERE admin_id = ? AND token != ?",
+            (user_id, hash_token(credentials.credentials) if credentials else ""),
+        )
     await db.commit()
 
     # Refresh active sessions for this user if role changed

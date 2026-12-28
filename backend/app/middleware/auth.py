@@ -6,7 +6,9 @@ Two auth paths:
                    Validated by hashing with SHA-256 and looking up
                    agents.api_key_hash in the database.
   2. Admin auth  — Authorization: Bearer <session_token>
-                   Validated against the admin_sessions table in SQLite.
+                   Hashed and looked up in the admin_sessions table, which
+                   also decides whether it has expired. See
+                   app/services/session_store.py.
 
 Both use the standard Authorization header so a single require_auth
 dependency can accept either credential type.
@@ -15,10 +17,7 @@ dependency can accept either credential type.
 from __future__ import annotations
 
 import hashlib
-import os
 import secrets
-import sqlite3
-from pathlib import Path
 from typing import Any
 
 import aiosqlite
@@ -26,23 +25,13 @@ import bcrypt
 from fastapi import Depends, HTTPException, Request, status
 
 from app.database import get_db
-
-# ---------------------------------------------------------------------------
-# SQLite-backed session store (survives server restarts)
-# ---------------------------------------------------------------------------
-
-def _session_db_path() -> str:
-    db_path = os.getenv("DB_PATH", "./data/agent-board.db")
-    p = Path(db_path)
-    if not p.is_absolute():
-        p = (Path(__file__).parent.parent.parent / p).resolve()
-    return str(p)
-
-def _session_db() -> sqlite3.Connection:
-    db = sqlite3.connect(_session_db_path(), timeout=3)
-    db.row_factory = sqlite3.Row
-    return db
-
+from app.services.session_store import (  # noqa: F401 — routes import these from here
+    create_session,
+    delete_session,
+    delete_sessions_for_user,
+    get_session,
+    update_sessions_for_user,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers — hashing & key generation
@@ -67,74 +56,6 @@ def hash_password(plain: str) -> str:
 def verify_password(plain: str, hashed: str) -> bool:
     """Return True if *plain* matches the stored bcrypt *hashed* password."""
     return bcrypt.checkpw(plain.encode(), hashed.encode())
-
-
-# ---------------------------------------------------------------------------
-# Helpers — session management
-# ---------------------------------------------------------------------------
-
-
-def create_session(admin_id: int, username: str, role: str = "admin") -> str:
-    """Create a new admin session token, persist to SQLite, and return the token."""
-    token = secrets.token_urlsafe(32)
-    db = _session_db()
-    try:
-        db.execute(
-            "INSERT INTO admin_sessions (token, admin_id, username, role) VALUES (?, ?, ?, ?)",
-            (token, admin_id, username, role),
-        )
-        db.commit()
-    finally:
-        db.close()
-    return token
-
-
-def delete_session(token: str) -> None:
-    """Invalidate a session token (logout)."""
-    db = _session_db()
-    try:
-        db.execute("DELETE FROM admin_sessions WHERE token = ?", (token,))
-        db.commit()
-    finally:
-        db.close()
-
-
-def get_session(token: str) -> dict[str, Any] | None:
-    """Look up a session token in SQLite. Returns session dict or None."""
-    db = _session_db()
-    try:
-        row = db.execute(
-            "SELECT admin_id, username, role FROM admin_sessions WHERE token = ?",
-            (token,),
-        ).fetchone()
-        if row:
-            return {"admin_id": row["admin_id"], "username": row["username"], "role": row["role"]}
-        return None
-    finally:
-        db.close()
-
-
-def update_sessions_for_user(user_id: int, username: str | None = None, role: str | None = None) -> None:
-    """Update active sessions when a user's role or username changes."""
-    db = _session_db()
-    try:
-        if role is not None:
-            db.execute("UPDATE admin_sessions SET role = ? WHERE admin_id = ?", (role, user_id))
-        if username is not None:
-            db.execute("UPDATE admin_sessions SET username = ? WHERE admin_id = ?", (username, user_id))
-        db.commit()
-    finally:
-        db.close()
-
-
-def delete_sessions_for_user(user_id: int) -> None:
-    """Invalidate all sessions for a deleted user."""
-    db = _session_db()
-    try:
-        db.execute("DELETE FROM admin_sessions WHERE admin_id = ?", (user_id,))
-        db.commit()
-    finally:
-        db.close()
 
 
 # ---------------------------------------------------------------------------
@@ -199,10 +120,10 @@ async def get_current_admin(
     """Validate an admin session token and return the session payload dict.
 
     Reads ``Authorization: Bearer <token>`` and validates against the
-    in-memory session store.
+    admin_sessions table.
 
     Raises:
-        401 if the token is missing or not found in the session store.
+        401 if the token is missing, unknown or expired.
     """
     token = _extract_bearer(request)
     if token is None:
@@ -230,7 +151,7 @@ async def require_auth(
     """Accept either a valid agent API key or a valid admin session token.
 
     Tries agent auth first (one DB lookup), then falls back to the
-    in-memory session store.  Raises 401 only if both fail.
+    admin session store.  Raises 401 only if both fail.
 
     Returns:
         An ``aiosqlite.Row`` for agent auth or a session ``dict`` for admin

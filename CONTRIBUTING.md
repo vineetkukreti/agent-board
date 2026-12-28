@@ -123,7 +123,7 @@ HTTP Request
   → FastAPI router (backend/app/main.py)
   → Auth middleware (middleware/auth.py)
       → Agent: Bearer API key → SHA-256 lookup in agents table
-      → Admin: Bearer session token → in-memory session dict
+      → Admin: Bearer session token → SHA-256 lookup in admin_sessions, then expiry check
   → Route handler (routes/*.py)
       → aiosqlite query
       → Pydantic response model
@@ -359,6 +359,19 @@ API key resolution order:
 1. Explicit `api_key=` argument
 2. `AGENT_BOARD_API_KEY` environment variable
 3. Entry in `tools/agent_keys.json` keyed by agent name
+
+---
+
+## Running the Tests
+
+```bash
+cd backend
+source venv/bin/activate
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+Each test gets its own temporary SQLite file, so your local board is never touched and no server needs to be running.
 
 ---
 

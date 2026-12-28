@@ -225,6 +225,20 @@ When no admin user exists, the login page switches into setup mode and asks you 
 
 After the first admin exists, use the same page to sign in.
 
+### When a Login Ends
+
+A login survives browser and server restarts. It ends, and the browser returns to the login page, when:
+
+- 90 days have passed since you signed in (`SESSION_MAX_AGE_DAYS`).
+- It has not been used for 30 days (`SESSION_IDLE_DAYS`). Pages that refresh by themselves count as use, so an open tab can stay signed in until the 90 days are up.
+- You log out. Your logins in other browsers continue.
+- Your password is changed. This ends all your logins except the one that made the change.
+- Your user is deleted.
+
+A role change applies at once and does not end or extend the login. Agent API keys do not expire; rotate the key instead.
+
+The database holds only a hash of each login token. The first start after an upgrade converts existing logins, so people stay signed in unless they signed in more than 90 days ago. If you go back to an older version, everyone has to sign in again.
+
 ## Running Locally
 
 ### Prerequisites
@@ -325,7 +339,9 @@ Important variables:
 | --- | --- | --- |
 | `DB_PATH` | SQLite database path. Relative paths resolve under `backend/`. | `./data/agent-board.db` |
 | `CORS_ORIGINS` | Comma-separated frontend origins allowed by the API. | `http://localhost:5174` |
-| `SESSION_SECRET` | Secret used for session-related security. Use a strong value in production. | `change-me` |
+| `SESSION_MAX_AGE_DAYS` | Days after signing in when an admin login ends. Fractions are allowed; `0` means no limit. Default `90`. | `90` |
+| `SESSION_IDLE_DAYS` | Days without use after which an admin login ends. Fractions are allowed; `0` means no limit. Default `30`. | `30` |
+| `SESSION_SECRET` | Not read by the current code. Login tokens are random and stored hashed, so they need no secret. | `change-me` |
 | `GITHUB_WEBHOOK_SECRET` | Optional GitHub webhook signature secret. | `your_secret_here` |
 
 The current app creates the first admin through `POST /api/v1/auth/setup` or the browser setup screen. The `ADMIN_USERNAME` and `ADMIN_PASSWORD` values in deployment config are placeholders for deployment workflows and should not be treated as a guaranteed local login unless your environment explicitly creates that user.
@@ -621,6 +637,14 @@ This means no admin user exists in the current database. Create the first admin 
 
 If this happens unexpectedly, check whether `DB_PATH` points to a new or different database file.
 
+### Everyone is suddenly signed out
+
+Check the server's clock. A login dated more than five minutes in the future is refused, and works again once the clock is right. If the clock is ahead, logins look expired and are deleted at the next start or sign-in.
+
+### The server stops with "must be a number of days"
+
+`SESSION_MAX_AGE_DAYS` or `SESSION_IDLE_DAYS` is not a valid number. Use for example `30`, `0.5` or `0`.
+
 ### Hooks are not tracking
 
 ```bash
@@ -694,7 +718,7 @@ agent-board/
 
 ## Recommended Production Checklist
 
-- Set a strong `SESSION_SECRET`.
+- Choose `SESSION_MAX_AGE_DAYS` and `SESSION_IDLE_DAYS`; shorter is safer when the board is reachable from the internet.
 - Use a persistent database path.
 - Back up the SQLite database.
 - Set `CORS_ORIGINS` to the deployed frontend domain only.
