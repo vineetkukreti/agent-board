@@ -9,6 +9,7 @@ import {
   getSprintBoard,
   bulkDeleteSprints,
   getSprintBurndown,
+  takeSprintSnapshot,
   getVelocity,
 } from '../api/sprints'
 
@@ -84,6 +85,16 @@ export function useSprintBurndown(id) {
     queryKey: ['sprints', id, 'burndown'],
     queryFn: () => getSprintBurndown(id),
     enabled: !!id,
+  })
+}
+
+export function useTakeSprintSnapshot() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: takeSprintSnapshot,
+    onSuccess: (_, id) => {
+      queryClient.invalidateQueries({ queryKey: ['sprints', id, 'burndown'] })
+    },
   })
 }
 

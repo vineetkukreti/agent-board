@@ -15,12 +15,14 @@ import {
   useSprint,
   useSprintBoard,
   useSprintBurndown,
+  useTakeSprintSnapshot,
   useCreateSprint,
   useActivateSprint,
   useCompleteSprint,
   useBulkDeleteSprints,
 } from '../hooks/useSprints'
 import { useProjects } from '../hooks/useProjects'
+import { buildBurndownSeries } from '../utils/burndown'
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -154,13 +156,22 @@ const STATUS_COLORS = {
 
 const BurndownTooltip = ({ active, payload, label }) => {
   if (!active || !payload?.length) return null
+  const row = payload[0]?.payload ?? {}
   return (
     <div className="rounded-lg px-3 py-2 text-xs border shadow-lg"
       style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}>
       <p className="font-medium mb-1">{label}</p>
-      {payload.map((p) => (
-        <p key={p.dataKey} style={{ color: p.color }}>{p.name}: {Math.round(p.value)}</p>
-      ))}
+      {row.ideal !== null && row.ideal !== undefined && (
+        <p style={{ color: '#94A3B8' }}>Ideal: {Math.round(row.ideal * 10) / 10}</p>
+      )}
+      {row.actual !== null && row.actual !== undefined ? (
+        <p style={{ color: '#22D3EE' }}>Actual: {Math.round(row.actual)}</p>
+      ) : row.missing ? (
+        <p style={{ color: 'var(--text-secondary)' }}>Actual: No snapshot</p>
+      ) : null}
+      {row.cancelled > 0 && (
+        <p style={{ color: 'var(--text-secondary)' }}>Cancelled: {row.cancelled}</p>
+      )}
     </div>
   )
 }
@@ -169,20 +180,33 @@ function SprintDetailModal({ sprintId, onClose }) {
   const { data: sprint } = useSprint(sprintId)
   const { data: board } = useSprintBoard(sprintId)
   const { data: burndown } = useSprintBurndown(sprintId)
+  const takeSnapshot = useTakeSprintSnapshot()
 
   if (!sprint) return null
 
   const ss = SPRINT_STATUS[sprint.status] ?? SPRINT_STATUS.planning
   const totalTickets = board?.total ?? sprint.ticket_count ?? 0
 
-  // Calculate stats from board data
+  // Calculate stats from board data (exclude cancelled tickets from remaining/scope)
   const boardData = board?.board ?? {}
   const doneCount = boardData.done?.length ?? 0
   const inProgressCount = boardData.in_progress?.length ?? 0
   const reviewCount = boardData.review?.length ?? 0
   const todoCount = boardData.todo?.length ?? 0
   const blockedCount = boardData.blocked?.length ?? 0
-  const progressPct = totalTickets > 0 ? Math.round((doneCount / totalTickets) * 100) : 0
+  const cancelledCount = boardData.cancelled?.length ?? 0
+  const activeScope = Math.max(0, totalTickets - cancelledCount)
+  const progressPct = activeScope > 0 ? Math.round((doneCount / activeScope) * 100) : 0
+  const { series: burndownSeries, hasGaps: burndownHasGaps } = buildBurndownSeries(burndown)
+
+  async function handleTakeSnapshot() {
+    try {
+      await takeSnapshot.mutateAsync(sprintId)
+      toast.success('Burndown snapshot recorded')
+    } catch (err) {
+      toast.error(err.response?.data?.detail ?? 'Failed to record snapshot')
+    }
+  }
 
   // Duration
   let daysLeft = null
@@ -311,13 +335,14 @@ function SprintDetailModal({ sprintId, onClose }) {
               <div className="h-full rounded-full transition-all duration-500"
                 style={{ width: `${progressPct}%`, backgroundColor: progressPct === 100 ? 'var(--success)' : 'var(--accent)' }} />
             </div>
-            <div className="flex gap-4 mt-2">
+            <div className="flex flex-wrap gap-4 mt-2">
               {[
                 { label: 'Done', count: doneCount, color: 'var(--success)' },
                 { label: 'In Progress', count: inProgressCount, color: 'var(--accent)' },
                 { label: 'Review', count: reviewCount, color: 'var(--warning)' },
                 { label: 'Todo', count: todoCount, color: '#64748b' },
                 { label: 'Blocked', count: blockedCount, color: 'var(--danger)' },
+                { label: 'Cancelled', count: cancelledCount, color: '#374151' },
               ].filter(s => s.count > 0).map(s => (
                 <div key={s.label} className="flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-full" style={{ backgroundColor: s.color }} />
@@ -328,56 +353,77 @@ function SprintDetailModal({ sprintId, onClose }) {
           </div>
 
           {/* Burndown Chart */}
-          {burndown && (burndown.actual?.length > 0 || burndown.ideal?.length > 0) && (
-            <div>
-              <h3 className="text-xs font-semibold uppercase tracking-wide mb-3" style={{ color: 'var(--text-secondary)' }}>
+          <div>
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-secondary)' }}>
                 Burndown
               </h3>
-              <div className="rounded-lg border p-4" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border)' }}>
-                <ResponsiveContainer width="100%" height={200}>
-                  <LineChart>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
-                    <XAxis
-                      dataKey="date"
-                      data={burndown.ideal?.length > burndown.actual?.length ? burndown.ideal : burndown.actual}
-                      tick={{ fontSize: 10, fill: '#64748B' }}
-                      axisLine={false}
-                      tickLine={false}
-                      tickFormatter={(d) => d?.slice(5) || ''}
-                    />
-                    <YAxis
-                      tick={{ fontSize: 10, fill: '#64748B' }}
-                      axisLine={false}
-                      tickLine={false}
-                      width={30}
-                    />
-                    <Tooltip content={<BurndownTooltip />} />
-                    {burndown.ideal?.length > 0 && (
+              {sprint.status === 'active' && (
+                <button
+                  onClick={handleTakeSnapshot}
+                  disabled={takeSnapshot.isPending}
+                  className="text-xs px-2.5 py-1 rounded-md font-medium transition-colors disabled:opacity-50"
+                  style={{ backgroundColor: 'rgba(34,211,238,0.12)', color: '#22D3EE' }}
+                >
+                  {takeSnapshot.isPending ? 'Recording...' : 'Take Snapshot'}
+                </button>
+              )}
+            </div>
+            <div className="rounded-lg border p-4" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border)' }}>
+              {burndownSeries.length > 0 ? (
+                <>
+                  <ResponsiveContainer width="100%" height={200}>
+                    <LineChart data={burndownSeries}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
+                      <XAxis
+                        dataKey="date"
+                        tick={{ fontSize: 10, fill: '#64748B' }}
+                        axisLine={false}
+                        tickLine={false}
+                        tickFormatter={(d) => d?.slice(5) || ''}
+                      />
+                      <YAxis
+                        tick={{ fontSize: 10, fill: '#64748B' }}
+                        axisLine={false}
+                        tickLine={false}
+                        width={30}
+                        allowDecimals={false}
+                      />
+                      <Tooltip content={<BurndownTooltip />} />
                       <Line
-                        data={burndown.ideal}
-                        dataKey="remaining"
+                        type="linear"
+                        dataKey="ideal"
                         name="Ideal"
                         stroke="#334155"
                         strokeDasharray="5 5"
                         dot={false}
                         strokeWidth={2}
+                        connectNulls={false}
                       />
-                    )}
-                    {burndown.actual?.length > 0 && (
                       <Line
-                        data={burndown.actual}
-                        dataKey="remaining"
+                        type="linear"
+                        dataKey="actual"
                         name="Actual"
                         stroke="#22D3EE"
                         dot={{ r: 3, fill: '#22D3EE' }}
                         strokeWidth={2}
+                        connectNulls={false}
                       />
-                    )}
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
+                    </LineChart>
+                  </ResponsiveContainer>
+                  {burndownHasGaps && (
+                    <p className="text-[11px] mt-2" style={{ color: 'var(--text-secondary)' }}>
+                      Gaps indicate days with no recorded snapshot.
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p className="text-xs py-6 text-center" style={{ color: 'var(--text-secondary)' }}>
+                  No burndown snapshots yet. Active sprints record a daily snapshot automatically.
+                </p>
+              )}
             </div>
-          )}
+          </div>
 
           {/* Team Allocation */}
           {Object.keys(agentMap).length > 0 && (

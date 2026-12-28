@@ -45,6 +45,11 @@ export async function getSprintBurndown(id) {
   return data
 }
 
+export async function takeSprintSnapshot(id) {
+  const { data } = await axiosInstance.post(`/sprints/${id}/snapshot`)
+  return data
+}
+
 export async function getVelocity(params = {}) {
   const { data } = await axiosInstance.get('/sprints/velocity/summary', { params })
   return data
