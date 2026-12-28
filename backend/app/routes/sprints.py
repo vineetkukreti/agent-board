@@ -24,6 +24,7 @@ import aiosqlite
 from app.database import get_db
 from app.middleware.auth import get_current_admin, require_auth
 from app.services.activity_service import log_activity
+from app.services.burndown_service import build_burndown, take_sprint_snapshot
 
 router = APIRouter()
 
@@ -337,6 +338,7 @@ async def activate_sprint(
         new_value="active",
         summary=f"Sprint '{sprint['name']}' activated",
     )
+    await take_sprint_snapshot(db, sprint_id, commit=False)
     await db.commit()
 
     cursor = await db.execute(
@@ -381,6 +383,7 @@ async def complete_sprint(
         new_value="completed",
         summary=f"Sprint '{sprint['name']}' completed",
     )
+    await take_sprint_snapshot(db, sprint_id, commit=False)
     await db.commit()
 
     cursor = await db.execute(
@@ -445,76 +448,26 @@ async def sprint_board(sprint_id: int, db: aiosqlite.Connection = Depends(get_db
 
 
 @router.post("/{sprint_id}/snapshot")
-async def take_snapshot(sprint_id: int, db: aiosqlite.Connection = Depends(get_db)):
+async def take_snapshot(
+    sprint_id: int,
+    db: aiosqlite.Connection = Depends(get_db),
+    _current=Depends(require_auth),
+):
     """Take a snapshot of current ticket statuses for burndown chart."""
-    from datetime import datetime, timezone
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-
     cursor = await db.execute("SELECT id FROM sprints WHERE id = ?", (sprint_id,))
     if await cursor.fetchone() is None:
         raise HTTPException(status_code=404, detail="Sprint not found")
 
-    cursor = await db.execute(
-        "SELECT status, COUNT(*) as cnt FROM tickets WHERE sprint_id = ? GROUP BY status",
-        (sprint_id,),
-    )
-    counts = {r["status"]: r["cnt"] for r in await cursor.fetchall()}
-    total = sum(counts.values())
-
-    await db.execute(
-        """INSERT OR REPLACE INTO sprint_snapshots
-           (sprint_id, date, todo, in_progress, review, done, blocked, total, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (sprint_id, today, counts.get("todo", 0), counts.get("in_progress", 0),
-         counts.get("review", 0), counts.get("done", 0), counts.get("blocked", 0), total, now),
-    )
-    await db.commit()
-    return {"ok": True, "date": today, "total": total, "counts": counts}
+    return await take_sprint_snapshot(db, sprint_id)
 
 
 @router.get("/{sprint_id}/burndown")
 async def get_burndown(sprint_id: int, db: aiosqlite.Connection = Depends(get_db)):
-    """Return daily snapshots for burndown chart."""
-    cursor = await db.execute(
-        "SELECT id, start_date, end_date FROM sprints WHERE id = ?", (sprint_id,)
-    )
-    sprint = await cursor.fetchone()
-    if sprint is None:
+    """Return daily snapshots and ideal burndown series for a sprint."""
+    result = await build_burndown(db, sprint_id)
+    if result is None:
         raise HTTPException(status_code=404, detail="Sprint not found")
-
-    cursor = await db.execute(
-        "SELECT date, todo, in_progress, review, done, blocked, total FROM sprint_snapshots WHERE sprint_id = ? ORDER BY date",
-        (sprint_id,),
-    )
-    snapshots = [dict(r) for r in await cursor.fetchall()]
-
-    # Calculate ideal burndown line
-    ideal = []
-    if sprint["start_date"] and sprint["end_date"] and snapshots:
-        from datetime import datetime, timedelta
-        start = datetime.strptime(sprint["start_date"], "%Y-%m-%d")
-        end = datetime.strptime(sprint["end_date"], "%Y-%m-%d")
-        total_days = (end - start).days
-        total_tickets = snapshots[0]["total"] if snapshots else 0
-        if total_days > 0:
-            for i in range(total_days + 1):
-                day = start + timedelta(days=i)
-                remaining = total_tickets - (total_tickets * i / total_days)
-                ideal.append({"date": day.strftime("%Y-%m-%d"), "remaining": round(remaining, 1)})
-
-    # Actual remaining = total - done
-    actual = []
-    for s in snapshots:
-        actual.append({"date": s["date"], "remaining": s["total"] - s["done"], **s})
-
-    return {
-        "sprint_id": sprint_id,
-        "start_date": sprint["start_date"],
-        "end_date": sprint["end_date"],
-        "ideal": ideal,
-        "actual": actual,
-    }
+    return result
 
 
 @router.get("/velocity/summary")

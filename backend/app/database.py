@@ -22,10 +22,21 @@ _SEED_PATH = _HERE / "src" / "db" / "seed.sql"
 
 
 def _resolved_db_path() -> Path:
-    p = Path(DB_PATH)
+    raw = os.getenv("DB_PATH", DB_PATH)
+    p = Path(raw)
     if not p.is_absolute():
         p = (_HERE / p).resolve()
     return p
+
+
+async def _run_migrations(db: aiosqlite.Connection) -> None:
+    """Apply idempotent schema migrations for existing databases."""
+    cursor = await db.execute("PRAGMA table_info(sprint_snapshots);")
+    cols = {row[1] for row in await cursor.fetchall()}
+    if "cancelled" not in cols:
+        await db.execute(
+            "ALTER TABLE sprint_snapshots ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0;"
+        )
 
 
 async def init_db() -> None:
@@ -42,6 +53,8 @@ async def init_db() -> None:
             await db.executescript(schema_sql)
         else:
             raise FileNotFoundError(f"Schema file not found: {_SCHEMA_PATH}")
+
+        await _run_migrations(db)
 
         # Seed only when agent_types table is empty
         cursor = await db.execute("SELECT COUNT(*) FROM agent_types;")

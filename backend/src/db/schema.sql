@@ -214,6 +214,7 @@ CREATE TABLE IF NOT EXISTS sprint_snapshots (
     review      INTEGER NOT NULL DEFAULT 0,
     done        INTEGER NOT NULL DEFAULT 0,
     blocked     INTEGER NOT NULL DEFAULT 0,
+    cancelled   INTEGER NOT NULL DEFAULT 0,
     total       INTEGER NOT NULL DEFAULT 0,
     created_at  TEXT,
     UNIQUE(sprint_id, date)

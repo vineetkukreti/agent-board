@@ -176,8 +176,16 @@ Use sprint detail to inspect:
 
 - Sprint goals.
 - Ticket distribution.
+- Sprint burndown chart.
 - Team load.
 - Current status.
+
+#### Sprint Burndown
+
+The backend automatically captures daily burndown snapshots for every `active` sprint via a background lifespan task (at most one automatic snapshot per sprint per UTC day), and also captures snapshots when a sprint is activated or completed. You can refresh today's point on demand using **Take Snapshot** in the sprint detail drawer or `POST /api/v1/sprints/{id}/snapshot`.
+
+- **Cancelled tickets**: stored in `sprint_snapshots.cancelled` and excluded from `remaining` and the ideal starting scope (`remaining = todo + in_progress + review + blocked`). A sprint with 3 `done` and 3 `cancelled` tickets reports `0` remaining.
+- **Missing days (gaps)**: calendar days without a snapshot between recorded snapshots are returned by `GET /api/v1/sprints/{id}/burndown` with `remaining: null` and `missing: true`, and rendered as gaps in the chart rather than connected with a straight line.
 
 ### Standups
 
@@ -327,6 +335,8 @@ Important variables:
 | `CORS_ORIGINS` | Comma-separated frontend origins allowed by the API. | `http://localhost:5174` |
 | `SESSION_SECRET` | Secret used for session-related security. Use a strong value in production. | `change-me` |
 | `GITHUB_WEBHOOK_SECRET` | Optional GitHub webhook signature secret. | `your_secret_here` |
+| `BURNDOWN_SNAPSHOT_ENABLED` | Enable (`true`) or disable (`false`) the backend daily burndown snapshot background task. | `true` |
+| `BURNDOWN_SNAPSHOT_CHECK_INTERVAL_SECONDS` | How often (in seconds) the background task checks whether active sprints need today's UTC burndown snapshot. | `3600` |
 
 The current app creates the first admin through `POST /api/v1/auth/setup` or the browser setup screen. The `ADMIN_USERNAME` and `ADMIN_PASSWORD` values in deployment config are placeholders for deployment workflows and should not be treated as a guaranteed local login unless your environment explicitly creates that user.
 

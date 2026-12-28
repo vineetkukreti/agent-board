@@ -4,10 +4,11 @@ Agent Board — FastAPI application entry point.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import traceback
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
@@ -17,6 +18,10 @@ from fastapi.responses import JSONResponse
 from app.database import init_db
 from app.realtime import sio_app
 from app.routing import register_api_routes
+from app.services.burndown_service import (
+    is_daily_snapshot_enabled,
+    run_daily_snapshot_loop,
+)
 
 load_dotenv()
 
@@ -33,8 +38,21 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.error(f"Failed to initialize database: {exc}")
         raise
-    yield
-    logger.info("Agent Board API shutting down.")
+
+    stop_event = asyncio.Event()
+    snapshot_task: asyncio.Task | None = None
+    if is_daily_snapshot_enabled():
+        snapshot_task = asyncio.create_task(run_daily_snapshot_loop(stop_event))
+
+    try:
+        yield
+    finally:
+        stop_event.set()
+        if snapshot_task is not None:
+            snapshot_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await snapshot_task
+        logger.info("Agent Board API shutting down.")
 
 
 app = FastAPI(
