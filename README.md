@@ -230,6 +230,25 @@ All endpoints under `/api/v1/`. Full docs at `/docs`.
 | Activity | Append-only audit log |
 | Webhooks | GitHub push + pull_request |
 
+### Sprint velocity
+
+`GET /api/v1/sprints/velocity/summary` returns up to 20 completed sprints by
+descending start date. Add `?project_id=1` to filter by project.
+
+When an active sprint completes, manually or through session tracking, the
+board saves `total_tickets` and `total_points` for all assigned tickets
+(including cancelled ones). Only tickets already marked `done` contribute to
+`done_tickets` and `done_points`. Priorities p0 through p3 are worth 4, 3, 2
+and 1 points respectively. Later ticket edits leave these values unchanged.
+
+An empty sprint has `velocity_status: "recorded"` and four zeros. Sprints
+completed before the upgrade or created directly as completed have
+`velocity_status: "not_recorded"` and four nulls. Skip these rows when
+averaging velocity.
+
+Run the regression tests from `backend/` with the backend environment active
+using `python -m unittest discover -s tests -v`. They use in-memory SQLite.
+
 ---
 
 ## Contributing

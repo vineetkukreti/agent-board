@@ -129,6 +129,31 @@ CREATE INDEX IF NOT EXISTS idx_tickets_parent    ON tickets(parent_id);
 CREATE INDEX IF NOT EXISTS idx_tickets_created   ON tickets(created_at);
 CREATE INDEX IF NOT EXISTS idx_tickets_project_status ON tickets(project_id, status);
 
+-- Both manual completion and session tracking close sprints via UPDATE.
+CREATE TABLE IF NOT EXISTS sprint_velocity (
+    sprint_id     INTEGER PRIMARY KEY REFERENCES sprints(id) ON DELETE CASCADE,
+    total_tickets INTEGER NOT NULL,
+    done_tickets  INTEGER NOT NULL,
+    total_points  INTEGER NOT NULL,
+    done_points   INTEGER NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS record_sprint_velocity
+AFTER UPDATE OF status ON sprints
+WHEN OLD.status = 'active' AND NEW.status = 'completed'
+BEGIN
+    INSERT INTO sprint_velocity (sprint_id, total_tickets, done_tickets, total_points, done_points)
+    SELECT NEW.id, COUNT(*), COUNT(*) FILTER (WHERE status = 'done'),
+           COALESCE(SUM(points), 0),
+           COALESCE(SUM(points) FILTER (WHERE status = 'done'), 0)
+    FROM (
+        SELECT status, CASE priority WHEN 'p0' THEN 4 WHEN 'p1' THEN 3
+                                   WHEN 'p3' THEN 1 ELSE 2 END AS points
+        FROM tickets WHERE sprint_id = NEW.id
+    );
+END;
+
+
 -- ============================================================
 -- COMMENTS
 -- ============================================================

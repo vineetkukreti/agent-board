@@ -525,27 +525,18 @@ async def velocity_summary(
     """Return velocity data across completed sprints."""
     query = """
         SELECT s.id, s.name, s.start_date, s.end_date, s.status,
-               COUNT(t.id) as total_tickets,
-               SUM(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END) as done_tickets,
-               SUM(CASE WHEN t.priority = 'p0' THEN 4
-                        WHEN t.priority = 'p1' THEN 3
-                        WHEN t.priority = 'p2' THEN 2
-                        WHEN t.priority = 'p3' THEN 1 ELSE 2 END) as total_points,
-               SUM(CASE WHEN t.status = 'done' THEN
-                   CASE WHEN t.priority = 'p0' THEN 4
-                        WHEN t.priority = 'p1' THEN 3
-                        WHEN t.priority = 'p2' THEN 2
-                        WHEN t.priority = 'p3' THEN 1 ELSE 2 END
-                   ELSE 0 END) as done_points
+               CASE WHEN v.sprint_id IS NULL THEN 'not_recorded'
+                    ELSE 'recorded' END AS velocity_status,
+               v.total_tickets, v.done_tickets, v.total_points, v.done_points
         FROM sprints s
-        LEFT JOIN tickets t ON t.sprint_id = s.id
-        WHERE 1=1
+        LEFT JOIN sprint_velocity v ON v.sprint_id = s.id
+        WHERE s.status = 'completed'
     """
     params = []
-    if project_id:
+    if project_id is not None:
         query += " AND s.project_id = ?"
         params.append(project_id)
-    query += " GROUP BY s.id ORDER BY s.start_date DESC LIMIT 20"
+    query += " ORDER BY s.start_date DESC, s.id DESC LIMIT 20"
 
     cursor = await db.execute(query, params)
     sprints = [dict(r) for r in await cursor.fetchall()]
