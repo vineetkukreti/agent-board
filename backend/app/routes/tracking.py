@@ -13,6 +13,7 @@ Endpoints:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from datetime import datetime, timezone
@@ -28,8 +29,14 @@ from pydantic import BaseModel
 from app.database import get_db
 from app.middleware.auth import require_auth
 from app.realtime import broadcast
+from app.services.sprint_service import (
+    maybe_auto_complete_sprint,
+    resolve_sprint_id,
+    utc_now,
+)
 
 router = APIRouter()
+_auto_register_lock = asyncio.Lock()
 
 # Load pricing config
 PRICING_FILE = Path(__file__).parent.parent.parent / "config" / "pricing.json"
@@ -39,7 +46,7 @@ if PRICING_FILE.exists():
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    return utc_now().strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _calc_cost(model: str, input_t: int, output_t: int, cache_read: int = 0, cache_write: int = 0) -> float:
@@ -175,98 +182,8 @@ async def _resolve_sprint_id(
     cwd: str,
     now: str,
 ) -> int | None:
-    """
-    Multi-strategy sprint resolution. Tries in order:
-    1. Parse sprint reference from task description (e.g., "Sprint 2, Task T3")
-    2. Active sprint for the project
-    3. Most recent planning sprint (just created, not yet activated)
-    4. Auto-create a default sprint if none exists
-    """
-    if not project_id:
-        return None
-
-    # Strategy 1: Parse task description for sprint reference
-    if task_description:
-        sprint_match = re.search(r'(?:sprint|SPRINT)[_\s-]*(\d+)', task_description)
-        if sprint_match:
-            sprint_num = sprint_match.group(1)
-            cursor = await db.execute(
-                "SELECT id FROM sprints WHERE project_id = ? AND (name LIKE ? OR name LIKE ?)",
-                (project_id, f"%Sprint {sprint_num}%", f"%sprint{sprint_num}%"),
-            )
-            row = await cursor.fetchone()
-            if row:
-                return row["id"]
-
-    # Strategy 2: Active sprint for the project
-    cursor = await db.execute(
-        "SELECT id FROM sprints WHERE project_id = ? AND status = 'active' ORDER BY created_at DESC LIMIT 1",
-        (project_id,),
-    )
-    row = await cursor.fetchone()
-    if row:
-        return row["id"]
-
-    # Strategy 3: Most recent planning sprint (just created, not yet activated)
-    cursor = await db.execute(
-        "SELECT id FROM sprints WHERE project_id = ? AND status = 'planning' ORDER BY created_at DESC LIMIT 1",
-        (project_id,),
-    )
-    row = await cursor.fetchone()
-    if row:
-        return row["id"]
-
-    # Strategy 4: Scan filesystem for SPRINT_*.md and ingest inline
-    # Check cwd AND parent dirs (agents often run from subdirs like backend/ or frontend/)
-    if cwd:
-        from pathlib import Path as FsPath
-        search_dirs = [FsPath(cwd)]
-        # Walk up to 3 parents to find sprint files (e.g., backend/ -> project root)
-        p = FsPath(cwd).parent
-        for _ in range(3):
-            if p == p.parent:
-                break
-            search_dirs.append(p)
-            p = p.parent
-
-        sprint_files = []
-        for d in search_dirs:
-            sprint_files.extend(d.glob("SPRINT_*.md"))
-        sprint_files = sorted(set(sprint_files), key=lambda f: f.stat().st_mtime, reverse=True)
-        if sprint_files:
-            try:
-                # Import the parser
-                import importlib.util
-                spec = importlib.util.spec_from_file_location(
-                    "ingest", str(FsPath(__file__).parent.parent.parent.parent / "tools" / "ingest_sprint.py")
-                )
-                if spec and spec.loader:
-                    mod = importlib.util.module_from_spec(spec)
-                    spec.loader.exec_module(mod)
-                    sprint_data = mod.parse_sprint_md(str(sprint_files[0]))
-                    if sprint_data.get("name"):
-                        cursor = await db.execute(
-                            "INSERT INTO sprints (name, goal, project_id, status, start_date, end_date, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?, ?, ?)",
-                            (sprint_data["name"], sprint_data.get("goal", ""), project_id,
-                             sprint_data.get("start_date", ""), sprint_data.get("end_date", ""), now, now),
-                        )
-                        return cursor.lastrowid
-            except Exception:
-                pass
-
-    # Strategy 5: Auto-create a default sprint
-    cursor = await db.execute(
-        "SELECT name FROM projects WHERE id = ?", (project_id,)
-    )
-    proj_row = await cursor.fetchone()
-    project_name = proj_row["name"] if proj_row else "Unknown"
-    today = now[:10]
-
-    cursor = await db.execute(
-        "INSERT INTO sprints (name, goal, project_id, status, start_date, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?, ?)",
-        (f"Auto Sprint — {project_name}", "Auto-created for incoming agent tickets", project_id, today, now, now),
-    )
-    return cursor.lastrowid
+    """Delegate sprint resolution to sprint_service.resolve_sprint_id."""
+    return await resolve_sprint_id(db, project_id, task_description, cwd, now)
 
 
 # ─── Auto-Register ─────────────────────────────────────────────────────────────
@@ -284,111 +201,113 @@ async def auto_register(
     """
     now = _now()
 
-    # 1. Find or create agent
-    cursor = await db.execute("SELECT id FROM agents WHERE name = ?", (body.agent_name,))
-    row = await cursor.fetchone()
-    if row:
-        agent_id = row["id"]
-    else:
-        display_name = body.agent_name.replace("-", " ").title()
-        cursor = await db.execute(
-            "INSERT INTO agents (name, display_name, model, status, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?)",
-            (body.agent_name, display_name, body.model or "claude-sonnet-4-6", now, now),
-        )
-        agent_id = cursor.lastrowid
-
-    # Send heartbeat
-    await db.execute(
-        "UPDATE agents SET status = 'active', last_seen_at = ? WHERE id = ?",
-        (now, agent_id),
-    )
-
-    # 2. Find or create project from cwd
-    project_id = None
-    if body.cwd:
-        slug = _cwd_to_project_slug(body.cwd)
-        cursor = await db.execute("SELECT id FROM projects WHERE slug = ?", (slug,))
+    async with _auto_register_lock:
+        # 1. Find or create agent
+        cursor = await db.execute("SELECT id FROM agents WHERE name = ?", (body.agent_name,))
         row = await cursor.fetchone()
         if row:
-            project_id = row["id"]
+            agent_id = row["id"]
         else:
-            name = _cwd_to_project_name(body.cwd)
-            # Detect tech stack from file extensions in the cwd
-            tech_stack = _detect_tech_stack(body.cwd)
-            project_metadata = json.dumps({
-                "cwd": body.cwd,
-                "tech_stack": tech_stack,
-                "auto_registered": True,
-            })
-            description = f"Auto-detected from {body.cwd}"
-            if tech_stack:
-                description += f"\nTech stack: {', '.join(tech_stack)}"
+            display_name = body.agent_name.replace("-", " ").title()
             cursor = await db.execute(
-                "INSERT INTO projects (name, slug, description, metadata, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (name, slug, description, project_metadata, now, now),
+                "INSERT INTO agents (name, display_name, model, status, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?)",
+                (body.agent_name, display_name, body.model or "claude-sonnet-4-6", now, now),
             )
-            project_id = cursor.lastrowid
+            agent_id = cursor.lastrowid
 
-    # 2b. Smart sprint resolution — chain of strategies
-    sprint_id = await _resolve_sprint_id(db, project_id, body.task_description, body.cwd, now)
-
-    # 3. Create ticket from task description
-    ticket_id = None
-    if body.task_description or body.task_title:
-        # Use task_title (short 3-5 word summary from Agent description field) if available
-        if body.task_title:
-            title = body.task_title.strip()[:120]
-        else:
-            # Fallback: extract from task_description
-            raw = body.task_description.strip().split('\n')[0].strip()
-            raw = re.sub(r'^(you are \w+[.,]?\s*|your (task|job) is to\s*)', '', raw, flags=re.IGNORECASE).strip()
-            title = raw[:80] + ('...' if len(raw) > 80 else '')
-
-        # Build a rich description
-        project_name = _cwd_to_project_name(body.cwd) if body.cwd else "Unknown"
-        desc_parts = [f"**Agent**: {body.agent_name}", f"**Project**: {project_name}"]
-        if body.cwd:
-            desc_parts.append(f"**Working Directory**: `{body.cwd}`")
-        if body.task_description:
-            # Show first 300 chars of the prompt as context
-            prompt_preview = body.task_description[:300]
-            if len(body.task_description) > 300:
-                prompt_preview += "..."
-            desc_parts.append(f"\n**Task Details**:\n{prompt_preview}")
-        description = "\n".join(desc_parts)
-
-        cursor = await db.execute(
-            """INSERT INTO tickets (title, description, status, priority, project_id, assignee_id, sprint_id, created_at, updated_at)
-               VALUES (?, ?, 'in_progress', 'p2', ?, ?, ?, ?, ?)""",
-            (title, description, project_id, agent_id, sprint_id, now, now),
-        )
-        ticket_id = cursor.lastrowid
-
-    # 4. Create session
-    session_id = body.session_id or f"{body.agent_name}-{int(datetime.now(timezone.utc).timestamp())}"
-    try:
-        cursor = await db.execute(
-            """INSERT INTO agent_sessions (session_id, agent_id, ticket_id, project_id, cwd, task_description, status, started_at)
-               VALUES (?, ?, ?, ?, ?, ?, 'active', ?)""",
-            (session_id, agent_id, ticket_id, project_id, body.cwd, body.task_description, now),
-        )
-        db_session_id = cursor.lastrowid
-    except sqlite3.IntegrityError:
-        # Session already exists (UNIQUE constraint) — update it
+        # Send heartbeat
         await db.execute(
-            "UPDATE agent_sessions SET agent_id=?, ticket_id=?, status='active' WHERE session_id=?",
-            (agent_id, ticket_id, session_id),
+            "UPDATE agents SET status = 'active', last_seen_at = ? WHERE id = ?",
+            (now, agent_id),
         )
-        cursor = await db.execute("SELECT id FROM agent_sessions WHERE session_id=?", (session_id,))
-        row = await cursor.fetchone()
-        db_session_id = row["id"] if row else None
 
-    await db.commit()
+        # 2. Find or create project from cwd
+        project_id = None
+        if body.cwd:
+            slug = _cwd_to_project_slug(body.cwd)
+            cursor = await db.execute("SELECT id FROM projects WHERE slug = ?", (slug,))
+            row = await cursor.fetchone()
+            if row:
+                project_id = row["id"]
+            else:
+                name = _cwd_to_project_name(body.cwd)
+                # Detect tech stack from file extensions in the cwd
+                tech_stack = _detect_tech_stack(body.cwd)
+                project_metadata = json.dumps({
+                    "cwd": body.cwd,
+                    "tech_stack": tech_stack,
+                    "auto_registered": True,
+                })
+                description = f"Auto-detected from {body.cwd}"
+                if tech_stack:
+                    description += f"\nTech stack: {', '.join(tech_stack)}"
+                cursor = await db.execute(
+                    "INSERT INTO projects (name, slug, description, metadata, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (name, slug, description, project_metadata, now, now),
+                )
+                project_id = cursor.lastrowid
+
+        # 2b. Smart sprint resolution — chain of strategies
+        sprint_id = await _resolve_sprint_id(db, project_id, body.task_description, body.cwd, now)
+
+        # 3. Create ticket from task description
+        ticket_id = None
+        if body.task_description or body.task_title:
+            # Use task_title (short 3-5 word summary from Agent description field) if available
+            if body.task_title:
+                title = body.task_title.strip()[:120]
+            else:
+                # Fallback: extract from task_description
+                raw = body.task_description.strip().split('\n')[0].strip()
+                raw = re.sub(r'^(you are \w+[.,]?\s*|your (task|job) is to\s*)', '', raw, flags=re.IGNORECASE).strip()
+                title = raw[:80] + ('...' if len(raw) > 80 else '')
+
+            # Build a rich description
+            project_name = _cwd_to_project_name(body.cwd) if body.cwd else "Unknown"
+            desc_parts = [f"**Agent**: {body.agent_name}", f"**Project**: {project_name}"]
+            if body.cwd:
+                desc_parts.append(f"**Working Directory**: `{body.cwd}`")
+            if body.task_description:
+                # Show first 300 chars of the prompt as context
+                prompt_preview = body.task_description[:300]
+                if len(body.task_description) > 300:
+                    prompt_preview += "..."
+                desc_parts.append(f"\n**Task Details**:\n{prompt_preview}")
+            description = "\n".join(desc_parts)
+
+            cursor = await db.execute(
+                """INSERT INTO tickets (title, description, status, priority, project_id, assignee_id, sprint_id, created_at, updated_at)
+                   VALUES (?, ?, 'in_progress', 'p2', ?, ?, ?, ?, ?)""",
+                (title, description, project_id, agent_id, sprint_id, now, now),
+            )
+            ticket_id = cursor.lastrowid
+
+        # 4. Create session
+        session_id = body.session_id or f"{body.agent_name}-{int(utc_now().timestamp())}"
+        try:
+            cursor = await db.execute(
+                """INSERT INTO agent_sessions (session_id, agent_id, ticket_id, project_id, cwd, task_description, status, started_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 'active', ?)""",
+                (session_id, agent_id, ticket_id, project_id, body.cwd, body.task_description, now),
+            )
+            db_session_id = cursor.lastrowid
+        except sqlite3.IntegrityError:
+            # Session already exists (UNIQUE constraint) — update it
+            await db.execute(
+                "UPDATE agent_sessions SET agent_id=?, ticket_id=?, status='active' WHERE session_id=?",
+                (agent_id, ticket_id, session_id),
+            )
+            cursor = await db.execute("SELECT id FROM agent_sessions WHERE session_id=?", (session_id,))
+            row = await cursor.fetchone()
+            db_session_id = row["id"] if row else None
+
+        await db.commit()
 
     await broadcast("session.started", {
         "agent_id": agent_id,
         "agent_name": body.agent_name,
         "project_id": project_id,
+        "sprint_id": sprint_id,
         "ticket_id": ticket_id,
         "session_id": session_id,
     })
@@ -396,6 +315,7 @@ async def auto_register(
     return {
         "agent_id": agent_id,
         "project_id": project_id,
+        "sprint_id": sprint_id,
         "ticket_id": ticket_id,
         "session_id": session_id,
         "db_session_id": db_session_id,
@@ -445,6 +365,12 @@ async def end_session(
 
     # Update ticket metrics
     ticket_id = session["ticket_id"]
+    sprint_outcome = {
+        "sprint_id": None,
+        "completed": False,
+        "all_current_tickets_done": False,
+        "status_notice": None,
+    }
     if ticket_id:
         duration = 0
         if session["started_at"]:
@@ -479,21 +405,12 @@ async def end_session(
                 (body.summary or "Completed by agent", now, now, ticket_id),
             )
 
-            # Auto-complete sprint if all tickets are done
+            # Never auto-close a sprint before its end_date (or without one);
+            # only auto-complete when strictly past end_date and all tickets are done.
             cursor = await db.execute("SELECT sprint_id FROM tickets WHERE id = ?", (ticket_id,))
             t_row = await cursor.fetchone()
             if t_row and t_row["sprint_id"]:
-                s_id = t_row["sprint_id"]
-                cursor = await db.execute(
-                    "SELECT COUNT(*) as remaining FROM tickets WHERE sprint_id = ? AND status NOT IN ('done', 'cancelled')",
-                    (s_id,),
-                )
-                r = await cursor.fetchone()
-                if r and r["remaining"] == 0:
-                    await db.execute(
-                        "UPDATE sprints SET status = 'completed', updated_at = ? WHERE id = ? AND status = 'active'",
-                        (now, s_id),
-                    )
+                sprint_outcome = await maybe_auto_complete_sprint(db, t_row["sprint_id"], now)
 
     await db.commit()
 
@@ -503,9 +420,20 @@ async def end_session(
         "ticket_id": ticket_id,
         "status": body.status,
         "cost_usd": cost,
+        "sprint_id": sprint_outcome["sprint_id"],
+        "sprint_completed": sprint_outcome["completed"],
+        "sprint_all_tickets_done": sprint_outcome["all_current_tickets_done"],
     })
 
-    return {"ok": True, "cost_usd": cost, "session_id": session_id}
+    return {
+        "ok": True,
+        "cost_usd": cost,
+        "session_id": session_id,
+        "sprint_id": sprint_outcome["sprint_id"],
+        "sprint_completed": sprint_outcome["completed"],
+        "sprint_all_tickets_done": sprint_outcome["all_current_tickets_done"],
+        "sprint_notice": sprint_outcome["status_notice"],
+    }
 
 
 @router.get("/sessions")

@@ -15,6 +15,7 @@ import {
   useSprint,
   useSprintBoard,
   useSprintBurndown,
+  useOneTicketSprints,
   useCreateSprint,
   useActivateSprint,
   useCompleteSprint,
@@ -72,6 +73,12 @@ function SprintCard({ sprint, onActivate, onComplete, onClick, selected, onToggl
               style={{ backgroundColor: ss.bg, color: ss.color }}>
               {ss.label}
             </span>
+            {sprint.ready_to_close && (
+              <span className="text-xs px-1.5 py-0.5 rounded-full font-medium"
+                style={{ backgroundColor: 'rgba(16,185,129,0.12)', color: 'var(--success)' }}>
+                {sprint.status_notice || 'All current tickets are done'}
+              </span>
+            )}
           </div>
           {sprint.project_name && (
             <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
@@ -165,7 +172,7 @@ const BurndownTooltip = ({ active, payload, label }) => {
   )
 }
 
-function SprintDetailModal({ sprintId, onClose }) {
+function SprintDetailModal({ sprintId, onClose, onComplete }) {
   const { data: sprint } = useSprint(sprintId)
   const { data: board } = useSprintBoard(sprintId)
   const { data: burndown } = useSprintBurndown(sprintId)
@@ -243,6 +250,32 @@ function SprintDetailModal({ sprintId, onClose }) {
         </div>
 
         <div className="p-6 space-y-6">
+          {sprint.ready_to_close && (
+            <div
+              className="flex items-center justify-between gap-3 rounded-lg border px-4 py-3"
+              style={{
+                backgroundColor: 'rgba(16,185,129,0.08)',
+                borderColor: 'rgba(16,185,129,0.35)',
+              }}
+            >
+              <div className="flex items-center gap-2 text-sm" style={{ color: 'var(--success)' }}>
+                <CheckCircle size={15} />
+                <span className="font-medium">
+                  {sprint.status_notice || 'All current tickets are done'} — close when ready.
+                </span>
+              </div>
+              {onComplete && (
+                <button
+                  onClick={() => onComplete(sprint.id)}
+                  className="text-xs px-3 py-1.5 rounded-md font-medium shrink-0"
+                  style={{ backgroundColor: 'rgba(59,130,246,0.15)', color: 'var(--accent)' }}
+                >
+                  Complete Sprint
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Sprint at a Glance */}
           <div className="rounded-lg border p-4" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border)' }}>
             <h3 className="text-xs font-semibold uppercase tracking-wide mb-3" style={{ color: 'var(--text-secondary)' }}>
@@ -637,6 +670,9 @@ export default function SprintsPage() {
   const { data: sprintData, isLoading } = useSprints(
     projectFilter ? { project_id: projectFilter } : {}
   )
+  const { data: oneTicketData } = useOneTicketSprints(
+    projectFilter ? { project_id: projectFilter } : {}
+  )
   const { data: projectData } = useProjects()
 
   const activateSprint = useActivateSprint()
@@ -644,6 +680,7 @@ export default function SprintsPage() {
   const bulkDelete = useBulkDeleteSprints()
 
   const sprints = sprintData?.data ?? []
+  const oneTicketSprints = oneTicketData?.data ?? []
   const projects = projectData?.data ?? []
 
   async function handleActivate(id) {
@@ -822,10 +859,58 @@ export default function SprintsPage() {
         />
       )}
 
+      {oneTicketSprints.length > 0 && (
+        <div
+          className="rounded-xl border p-4 space-y-2"
+          style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)' }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle size={15} style={{ color: 'var(--warning)' }} />
+              <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                Old one-ticket sprints ({oneTicketSprints.length})
+              </h2>
+            </div>
+            <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+              Listed for manual review — never merged automatically
+            </span>
+          </div>
+          <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+            {oneTicketSprints.map((s) => (
+              <div
+                key={s.id}
+                onClick={() => setSelectedSprintId(s.id)}
+                className="flex items-center justify-between gap-3 py-2 text-xs cursor-pointer hover:opacity-80"
+              >
+                <div className="min-w-0 flex-1">
+                  <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                    {s.name}
+                  </span>
+                  {s.project_name && (
+                    <span className="ml-2" style={{ color: 'var(--text-secondary)' }}>
+                      ({s.project_name})
+                    </span>
+                  )}
+                  {s.ticket_title && (
+                    <p className="truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                      #{s.ticket_id} {s.ticket_title}
+                    </p>
+                  )}
+                </div>
+                <span className="shrink-0 uppercase" style={{ color: 'var(--text-secondary)' }}>
+                  {s.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {selectedSprintId && (
         <SprintDetailModal
           sprintId={selectedSprintId}
           onClose={() => setSelectedSprintId(null)}
+          onComplete={handleComplete}
         />
       )}
     </div>
