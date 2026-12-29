@@ -30,6 +30,7 @@ Bulk:
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -116,10 +117,8 @@ class CommentCreate(BaseModel):
     metadata: Optional[str] = "{}"
 
 
-class BlockerCreate(BaseModel):
-    reason: str
-    blocked_by_ticket_id: Optional[int] = None
-    blocked_by_agent_id: Optional[int] = None
+class BlockerCreate(BlockBody):
+    pass
 
 
 class BulkAssign(BaseModel):
@@ -436,6 +435,8 @@ async def _transition(
     db: aiosqlite.Connection,
     extra_fields: Optional[dict] = None,
     agent_id: Optional[int] = None,
+    *,
+    commit: bool = True,
 ) -> dict:
     cursor = await db.execute(
         "SELECT id, status, project_id, title FROM tickets WHERE id = ?",
@@ -470,7 +471,8 @@ async def _transition(
         new_value=target_status,
         summary=f"Ticket #{ticket_id} '{ticket['title']}' moved to {target_status}",
     )
-    await db.commit()
+    if commit:
+        await db.commit()
 
     cursor = await db.execute(
         "SELECT id, title, status, priority, project_id, assignee_id, "
@@ -489,6 +491,65 @@ async def start_ticket(
     return await _transition(ticket_id, "in_progress", db)
 
 
+@asynccontextmanager
+async def _new_blocker(db: aiosqlite.Connection, ticket_id: int, body: BlockBody):
+    # Serialize the graph check and insert so concurrent requests cannot
+    # both validate opposite edges against the same old graph.
+    await db.execute("BEGIN IMMEDIATE")
+    try:
+        cursor = await db.execute("SELECT project_id FROM tickets WHERE id = ?", (ticket_id,))
+        ticket = await cursor.fetchone()
+        if ticket is None:
+            raise HTTPException(404, "Ticket not found")
+
+        dependency = body.blocked_by_ticket_id
+        if dependency is not None:
+            if dependency == ticket_id:
+                raise HTTPException(422, "A ticket cannot block itself")
+            cursor = await db.execute("SELECT 1 FROM tickets WHERE id = ?", (dependency,))
+            if await cursor.fetchone() is None:
+                raise HTTPException(404, "Blocking ticket not found")
+
+            # UNION deduplicates visited tickets, including any legacy cycles.
+            cursor = await db.execute(
+                """
+                WITH RECURSIVE dependencies(id) AS (
+                    SELECT ?
+                    UNION
+                    SELECT b.blocked_by_ticket_id FROM blockers b
+                    JOIN dependencies d ON b.ticket_id = d.id
+                    WHERE b.status = 'active' AND b.blocked_by_ticket_id IS NOT NULL
+                )
+                SELECT 1 FROM dependencies WHERE id = ?
+                """,
+                (dependency, ticket_id),
+            )
+            if await cursor.fetchone():
+                raise HTTPException(422, "Blocker would create a dependency cycle")
+
+        if body.blocked_by_agent_id is not None:
+            cursor = await db.execute(
+                "SELECT 1 FROM agents WHERE id = ?", (body.blocked_by_agent_id,)
+            )
+            if await cursor.fetchone() is None:
+                raise HTTPException(404, "Blocking agent not found")
+
+        cursor = await db.execute(
+            """
+            INSERT INTO blockers (ticket_id, blocked_by_ticket_id, blocked_by_agent_id, reason)
+            VALUES (?, ?, ?, ?)
+            RETURNING id, ticket_id, blocked_by_ticket_id, blocked_by_agent_id,
+                      reason, status, resolved_at, created_at
+            """,
+            (ticket_id, dependency, body.blocked_by_agent_id, body.reason),
+        )
+        yield ticket, await cursor.fetchone()
+        await db.commit()
+    except BaseException:
+        await db.rollback()
+        raise
+
+
 @router.post("/{ticket_id}/block")
 async def block_ticket(
     ticket_id: int,
@@ -496,18 +557,8 @@ async def block_ticket(
     db: aiosqlite.Connection = Depends(get_db),
     _current=Depends(require_auth),
 ):
-    result = await _transition(ticket_id, "blocked", db)
-
-    # Insert blocker record
-    await db.execute(
-        """
-        INSERT INTO blockers (ticket_id, blocked_by_ticket_id, blocked_by_agent_id, reason)
-        VALUES (?, ?, ?, ?)
-        """,
-        (ticket_id, body.blocked_by_ticket_id, body.blocked_by_agent_id, body.reason),
-    )
-    await db.commit()
-    return result
+    async with _new_blocker(db, ticket_id, body):
+        return await _transition(ticket_id, "blocked", db, commit=False)
 
 
 @router.post("/{ticket_id}/unblock")
@@ -647,36 +698,19 @@ async def add_blocker(
     db: aiosqlite.Connection = Depends(get_db),
     _current=Depends(require_auth),
 ):
-    cursor = await db.execute(
-        "SELECT id, project_id FROM tickets WHERE id = ?", (ticket_id,)
-    )
-    ticket = await cursor.fetchone()
-    if ticket is None:
-        raise HTTPException(status_code=404, detail="Ticket not found")
-
-    cursor = await db.execute(
-        """
-        INSERT INTO blockers (ticket_id, blocked_by_ticket_id, blocked_by_agent_id, reason)
-        VALUES (?, ?, ?, ?)
-        RETURNING id, ticket_id, blocked_by_ticket_id, blocked_by_agent_id,
-                  reason, status, resolved_at, created_at
-        """,
-        (ticket_id, body.blocked_by_ticket_id, body.blocked_by_agent_id, body.reason),
-    )
-    row = await cursor.fetchone()
-    await log_activity(
-        db,
-        event_type="ticket.blocker_added",
-        entity_type="ticket",
-        entity_id=ticket_id,
-        agent_id=None,
-        project_id=ticket["project_id"],
-        old_value=None,
-        new_value=body.reason,
-        summary=f"Blocker added to ticket #{ticket_id}: {body.reason}",
-    )
-    await db.commit()
-    return row_to_dict(row)
+    async with _new_blocker(db, ticket_id, body) as (ticket, row):
+        await log_activity(
+            db,
+            event_type="ticket.blocker_added",
+            entity_type="ticket",
+            entity_id=ticket_id,
+            agent_id=None,
+            project_id=ticket["project_id"],
+            old_value=None,
+            new_value=body.reason,
+            summary=f"Blocker added to ticket #{ticket_id}: {body.reason}",
+        )
+        return row_to_dict(row)
 
 
 @router.put("/{ticket_id}/blockers/{blocker_id}/resolve")

@@ -230,6 +230,21 @@ All endpoints under `/api/v1/`. Full docs at `/docs`.
 | Activity | Append-only audit log |
 | Webhooks | GitHub push + pull_request |
 
+### Recording blockers
+
+Use `POST /tickets/{id}/block` to save the blocked status, reason and activity
+entry together. Use `POST /tickets/{id}/blockers` to record a blocker without
+changing ticket status. Both accept a body like this one.
+
+```json
+{"reason": "Waiting for the schema update", "blocked_by_ticket_id": 42}
+```
+
+The reason is required. Both `blocked_by_ticket_id` and `blocked_by_agent_id`
+are optional. Missing tickets or agents return 404. Self-blocking and cycles
+through active blockers return 422. Resolved blockers do not count toward
+cycles. A rejected request leaves the ticket, blockers and activity unchanged.
+
 ---
 
 ## Contributing
