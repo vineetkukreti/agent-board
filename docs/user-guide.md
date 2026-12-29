@@ -170,7 +170,7 @@ Use the sprint list to:
 - Create new sprints.
 - Activate a sprint.
 - Complete a sprint.
-- Review sprint health.
+- Review sprint health and old one-ticket sprints.
 
 Use sprint detail to inspect:
 
@@ -178,6 +178,13 @@ Use sprint detail to inspect:
 - Ticket distribution.
 - Team load.
 - Current status.
+
+#### Sprint completion & weekly auto-sprints
+
+- **No premature auto-closing:** Finishing a ticket or ending an agent session never closes an active sprint before (or on) its `end_date`, and never closes a sprint that has no `end_date`. When all tickets in an active sprint are finished, the sprint stays `active` and shows `"All current tickets are done"` (`all_current_tickets_done: true`, `ready_to_close: true`) so a human can close it explicitly via **Complete** (`POST /api/v1/sprints/{id}/complete`).
+- **Past-end-date completion:** Only when a sprint has a valid `end_date` strictly in the past (UTC) and all of its tickets are done/cancelled (with at least one done ticket) will session completion automatically mark the sprint `completed`.
+- **Weekly automatic sprints:** When an agent auto-registers work for a project without an active planned sprint, Agent Board creates an open-ended auto sprint (`Auto Sprint — <Project> (<YYYY>-W<ww>)`, `end_date: null`) and reuses that single sprint for all incoming tasks in that project throughout the ISO week.
+- **Old one-ticket sprints:** Historical one-ticket sprints are never merged or deleted automatically. Use the **Old one-ticket sprints** section on the Sprints page, `GET /api/v1/sprints/one-ticket`, or `python3 tools/agent_cli.py sprint-one-ticket` to inspect them manually.
 
 ### Standups
 
