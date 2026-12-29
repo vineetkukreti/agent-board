@@ -4,6 +4,7 @@ Agent Board — Sprint routes.
 Full CRUD + activate/complete lifecycle + board view.
 
 GET    /              — list sprints (optionally filter by project_id)
+GET    /one-ticket    — list old one-ticket sprints for manual review (never auto-merged)
 POST   /              — create sprint
 GET    /{id}          — single sprint
 PUT    /{id}          — update sprint
@@ -24,6 +25,7 @@ import aiosqlite
 from app.database import get_db
 from app.middleware.auth import get_current_admin, require_auth
 from app.services.activity_service import log_activity
+from app.services.sprint_service import enrich_sprint_dict, list_one_ticket_sprints
 
 router = APIRouter()
 
@@ -88,7 +90,9 @@ async def list_sprints(
         SELECT s.id, s.name, s.goal, s.project_id, s.status,
                s.start_date, s.end_date, s.metadata, s.created_at, s.updated_at,
                p.name as project_name,
-               COUNT(t.id) as ticket_count
+               COUNT(t.id) as ticket_count,
+               COALESCE(SUM(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END), 0) as done_ticket_count,
+               COALESCE(SUM(CASE WHEN t.id IS NOT NULL AND t.status NOT IN ('done', 'cancelled') THEN 1 ELSE 0 END), 0) as open_ticket_count
         FROM sprints s
         LEFT JOIN projects p ON p.id = s.project_id
         LEFT JOIN tickets t ON t.sprint_id = s.id
@@ -99,7 +103,27 @@ async def list_sprints(
         params,
     )
     rows = await cursor.fetchall()
-    return {"data": [row_to_dict(r) for r in rows]}
+    return {"data": [enrich_sprint_dict(row_to_dict(r)) for r in rows]}
+
+
+@router.get("/one-ticket")
+async def get_one_ticket_sprints(
+    project_id: Optional[int] = None,
+    include_active: bool = False,
+    db: aiosqlite.Connection = Depends(get_db),
+):
+    """List old one-ticket sprints for human review without ever auto-merging them."""
+    items = await list_one_ticket_sprints(
+        db,
+        project_id=project_id,
+        include_active=include_active,
+    )
+    return {
+        "data": items,
+        "total": len(items),
+        "auto_merged": False,
+        "note": "Old one-ticket sprints are listed for manual review and are never merged automatically.",
+    }
 
 
 @router.post("/", status_code=status.HTTP_201_CREATED)
@@ -218,7 +242,9 @@ async def get_sprint(sprint_id: int, db: aiosqlite.Connection = Depends(get_db))
         SELECT s.id, s.name, s.goal, s.project_id, s.status,
                s.start_date, s.end_date, s.metadata, s.created_at, s.updated_at,
                p.name as project_name,
-               COUNT(t.id) as ticket_count
+               COUNT(t.id) as ticket_count,
+               COALESCE(SUM(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END), 0) as done_ticket_count,
+               COALESCE(SUM(CASE WHEN t.id IS NOT NULL AND t.status NOT IN ('done', 'cancelled') THEN 1 ELSE 0 END), 0) as open_ticket_count
         FROM sprints s
         LEFT JOIN projects p ON p.id = s.project_id
         LEFT JOIN tickets t ON t.sprint_id = s.id
@@ -230,7 +256,7 @@ async def get_sprint(sprint_id: int, db: aiosqlite.Connection = Depends(get_db))
     row = await cursor.fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Sprint not found")
-    return row_to_dict(row)
+    return enrich_sprint_dict(row_to_dict(row))
 
 
 @router.put("/{sprint_id}")
@@ -393,7 +419,10 @@ async def complete_sprint(
 
 @router.get("/{sprint_id}/board")
 async def sprint_board(sprint_id: int, db: aiosqlite.Connection = Depends(get_db)):
-    cursor = await db.execute("SELECT id, name FROM sprints WHERE id = ?", (sprint_id,))
+    cursor = await db.execute(
+        "SELECT id, name, status, start_date, end_date, metadata, created_at FROM sprints WHERE id = ?",
+        (sprint_id,),
+    )
     sprint = await cursor.fetchone()
     if sprint is None:
         raise HTTPException(status_code=404, detail="Sprint not found")
@@ -431,9 +460,27 @@ async def sprint_board(sprint_id: int, db: aiosqlite.Connection = Depends(get_db
         else:
             board.setdefault(board_status, []).append(d)
 
+    done_count = len(board["done"])
+    open_count = sum(
+        len(items) for st, items in board.items() if st not in ("done", "cancelled")
+    )
+    enriched = enrich_sprint_dict(
+        {
+            **row_to_dict(sprint),
+            "ticket_count": len(rows),
+            "done_ticket_count": done_count,
+            "open_ticket_count": open_count,
+        }
+    )
+
     return {
         "sprint_id": sprint_id,
         "sprint_name": sprint["name"],
+        "sprint_status": sprint["status"],
+        "all_current_tickets_done": enriched["all_current_tickets_done"],
+        "ready_to_close": enriched["ready_to_close"],
+        "is_past_end_date": enriched["is_past_end_date"],
+        "status_notice": enriched["status_notice"],
         "board": board,
         "total": len(rows),
     }

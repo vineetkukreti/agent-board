@@ -60,6 +60,7 @@ async def get_db_ctx() -> AsyncGenerator[aiosqlite.Connection, None]:
         db.row_factory = aiosqlite.Row
         await db.execute("PRAGMA foreign_keys = ON;")
         await db.execute("PRAGMA journal_mode = WAL;")
+        await db.execute("PRAGMA busy_timeout = 5000;")
         try:
             yield db
         finally:
@@ -71,4 +72,5 @@ async def get_db() -> AsyncGenerator[aiosqlite.Connection, None]:
     async with aiosqlite.connect(str(db_path)) as db:
         db.row_factory = aiosqlite.Row
         await db.execute("PRAGMA foreign_keys = ON;")
+        await db.execute("PRAGMA busy_timeout = 5000;")
         yield db

@@ -49,3 +49,8 @@ export async function getVelocity(params = {}) {
   const { data } = await axiosInstance.get('/sprints/velocity/summary', { params })
   return data
 }
+
+export async function getOneTicketSprints(params = {}) {
+  const { data } = await axiosInstance.get('/sprints/one-ticket', { params })
+  return data
+}

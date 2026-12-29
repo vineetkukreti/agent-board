@@ -247,6 +247,8 @@ def cmd_sprint(args):
     sprint = body
     _header(f"Sprint: {sprint.get('name', '?')}")
     print(f"  {C.BOLD}Status:{C.RESET}  {sprint.get('status', '?')}")
+    if sprint.get("status_notice"):
+        print(f"  {C.BOLD}Notice:{C.RESET}  {C.GREEN}{sprint['status_notice']}{C.RESET} (close manually when ready)")
     print(f"  {C.BOLD}Goal:{C.RESET}    {sprint.get('goal', '-')}")
     print(f"  {C.BOLD}Dates:{C.RESET}   {sprint.get('start_date', '?')} -> {sprint.get('end_date', '?')}")
     print(f"  {C.BOLD}Project:{C.RESET} {sprint.get('project_name', '?')}")
@@ -327,8 +329,44 @@ def cmd_sprint_list(args):
             "completed": C.BLUE, "cancelled": C.DIM,
         }.get(status, "")
         tickets = s.get("ticket_count", 0)
+        notice = f"  {C.GREEN}[{s['status_notice']}]{C.RESET}" if s.get("status_notice") else ""
         print(f"  {C.DIM}#{s['id']:<4}{C.RESET} {sc_color}{status:10s}{C.RESET} "
-              f"{s.get('name', '?'):40s} {C.DIM}{tickets} tickets{C.RESET}")
+              f"{s.get('name', '?'):40s} {C.DIM}{tickets} tickets{C.RESET}{notice}")
+
+
+def cmd_sprint_one_ticket(args):
+    """List old one-ticket sprints for manual human review (never auto-merged)."""
+    api_key = _resolve_api_key(args)
+    base = args.url.rstrip("/")
+    params = {}
+    if getattr(args, "include_active", False):
+        params["include_active"] = "true"
+    if getattr(args, "project", None):
+        sc, pdata = _http("GET", f"{base}/api/v1/projects/", api_key=api_key)
+        if sc == 200:
+            for p in pdata.get("data", pdata if isinstance(pdata, list) else []):
+                if p.get("slug") == args.project or p.get("name", "").lower() == args.project.lower():
+                    params["project_id"] = p["id"]
+                    break
+
+    sc, body = _http("GET", f"{base}/api/v1/sprints/one-ticket", api_key=api_key, params=params)
+    if sc != 200:
+        _error(f"Failed to fetch one-ticket sprints: {body}")
+    if args.json:
+        _json_out(body)
+        return
+
+    sprints = body.get("data", [])
+    if not sprints:
+        print(f"{C.DIM}No old one-ticket sprints found.{C.RESET}")
+        return
+
+    _header(f"Old One-Ticket Sprints ({len(sprints)} for manual review)")
+    print(f"  {C.DIM}{body.get('note', 'Never merged automatically.')}{C.RESET}\n")
+    for s in sprints:
+        ticket_info = f"#{s.get('ticket_id')} {s.get('ticket_title', '')}" if s.get("ticket_id") else ""
+        print(f"  {C.DIM}#{s['id']:<4}{C.RESET} {s.get('status', '?'):10s} "
+              f"{s.get('name', '?'):36s} {C.CYAN}{ticket_info}{C.RESET}")
 
 
 def cmd_sprint_create(args):
@@ -604,6 +642,11 @@ def main():
     p_slist = sub.add_parser("sprint-list", help="List all sprints")
     p_slist.add_argument("--project", default=None, help="Filter by project slug")
 
+    # sprint-one-ticket
+    p_sone = sub.add_parser("sprint-one-ticket", help="List old one-ticket sprints for manual review")
+    p_sone.add_argument("--project", default=None, help="Filter by project slug")
+    p_sone.add_argument("--include-active", action="store_true", help="Also include currently active one-ticket sprints")
+
     # sprint-create
     p_screate = sub.add_parser("sprint-create", help="Create a new sprint")
     p_screate.add_argument("--name", required=True, help="Sprint name")
@@ -647,6 +690,7 @@ def main():
         "my-tickets": cmd_my_tickets,
         "sprint": cmd_sprint,
         "sprint-list": cmd_sprint_list,
+        "sprint-one-ticket": cmd_sprint_one_ticket,
         "sprint-create": cmd_sprint_create,
         "sprint-ingest": cmd_sprint_ingest,
         "sprint-scan": cmd_sprint_scan,

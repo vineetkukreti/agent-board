@@ -10,6 +10,7 @@ import {
   bulkDeleteSprints,
   getSprintBurndown,
   getVelocity,
+  getOneTicketSprints,
 } from '../api/sprints'
 
 export function useSprints(params = {}) {
@@ -91,6 +92,13 @@ export function useVelocity(params = {}) {
   return useQuery({
     queryKey: ['velocity', params],
     queryFn: () => getVelocity(params),
+  })
+}
+
+export function useOneTicketSprints(params = {}) {
+  return useQuery({
+    queryKey: ['sprints', 'one-ticket', params],
+    queryFn: () => getOneTicketSprints(params),
   })
 }
 
