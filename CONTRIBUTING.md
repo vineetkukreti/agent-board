@@ -286,6 +286,11 @@ Foreign key cascades: deleting a project cascades to its tickets, sprints, and s
 - Invalidate related queries on mutation success (e.g., updating a ticket also invalidates `['dashboard']`)
 - Tailwind utility classes — no custom CSS files unless unavoidable
 
+### Tests
+
+- Sprint ingest tests (from the repository root, with the backend venv active):
+  `pip install -r backend/requirements-dev.txt && python -m pytest tools/tests`
+
 ### Git
 
 - Commit messages: imperative mood, present tense (`fix: CORS mismatch`, `feat: add sprint board`)

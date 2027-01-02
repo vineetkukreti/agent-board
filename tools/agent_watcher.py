@@ -50,6 +50,7 @@ from detect_and_register import (
 )
 from project_scanner import scan_project
 from ingest_sprint import parse_sprint_md, api as sprint_api
+from ingest_sprint import IngestError, acquire_ingest_lock, plan_ingest, ticket_metadata
 
 PID_FILE = Path("/tmp/agent-watcher.pid")
 LOG_FILE = Path("/tmp/agent-watcher.log")
@@ -133,6 +134,54 @@ def _submit_standup(base_url: str, token: str, agent_id: int, project_id: int | 
     return sc == 201
 
 
+def _ingest_sprint(base_url: str, project_id: int, sprint_data: dict) -> bool:
+    """Put a parsed sprint on the board, adding only what is missing.
+
+    Returns True if anything was created. Safe to repeat after a restart.
+    """
+    try:
+        sprint, new_tickets = plan_ingest(project_id, sprint_data)
+    except IngestError as e:
+        log(f"  Sprint not ingested: {e}")
+        return False
+
+    if not sprint:
+        sc, sprint = sprint_api("POST", "/sprints/", {
+            "name": sprint_data["name"],
+            "goal": sprint_data["goal"],
+            "project_id": project_id,
+            "start_date": sprint_data["start_date"],
+            "end_date": sprint_data["end_date"],
+        })
+        if sc != 201:
+            log(f"  Sprint creation failed ({sc}): {sprint}")
+            return False
+    elif not new_tickets:
+        return False
+
+    failed = 0
+    for t in new_tickets:
+        ticket_payload = {
+            "title": t["title"],
+            "description": t["description"],
+            "priority": t["priority"],
+            "status": "todo",
+            "project_id": project_id,
+            "sprint_id": sprint["id"],
+            "metadata": ticket_metadata(sprint_data["name"], t),
+        }
+        assignee_id = _resolve_agent_id(base_url, t["assignee_name"]) if t["assignee_name"] else None
+        if assignee_id:
+            ticket_payload["assignee_id"] = assignee_id
+        sc, body = sprint_api("POST", "/tickets/", ticket_payload)
+        if sc != 201:
+            failed += 1
+            log(f"  Ticket {t['external_id']} not created ({sc}): {body}")
+
+    log(f"  Ingested sprint: {sprint_data['name']} ({len(new_tickets) - failed} new tickets, {failed} failed)")
+    return True
+
+
 def enrich_project(base_url: str, token: str, project_cwd: str) -> dict:
     """
     Auto-enrich a project on the board with scanned metadata.
@@ -198,42 +247,12 @@ def enrich_project(base_url: str, token: str, project_cwd: str) -> dict:
             continue
         try:
             sprint_data = parse_sprint_md(sprint_file)
+            for warning in sprint_data["warnings"]:
+                log(f"  {sprint_file}: skipped {warning}")
             if sprint_data["tickets"]:
-                # Use the ingest_sprint API helper to create the sprint
-                sc, body = sprint_api("POST", "/sprints/", {
-                    "name": sprint_data["name"] or Path(sprint_file).stem,
-                    "goal": sprint_data["goal"],
-                    "project_id": project_id,
-                    "start_date": sprint_data["start_date"],
-                    "end_date": sprint_data["end_date"],
-                })
-                if sc == 201:
-                    sprint_id = body["id"]
-                    stats["sprints_ingested"] += 1
-                    log(f"  Ingested sprint: {sprint_data['name']} ({len(sprint_data['tickets'])} tickets)")
-
-                    # Create tickets for the sprint
-                    for t in sprint_data["tickets"]:
-                        assignee_id = None
-                        if t.get("assignee_name"):
-                            assignee_id = _resolve_agent_id(base_url, t["assignee_name"])
-
-                        ticket_payload = {
-                            "title": t["title"],
-                            "description": t["description"],
-                            "priority": t["priority"],
-                            "status": "todo",
-                            "project_id": project_id,
-                            "sprint_id": sprint_id,
-                        }
-                        if assignee_id:
-                            ticket_payload["assignee_id"] = assignee_id
-
-                        sprint_api("POST", "/tickets/", ticket_payload)
-                elif sc == 409:
-                    pass  # Sprint already exists, skip
-                else:
-                    log(f"  Sprint creation failed ({sc}): {body}")
+                with acquire_ingest_lock():
+                    if _ingest_sprint(base_url, project_id, sprint_data):
+                        stats["sprints_ingested"] += 1
 
             _ingested_sprints.add(sprint_file)
         except Exception as e:

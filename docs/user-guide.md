@@ -579,6 +579,42 @@ VITE_SOCKET_URL=https://<your-render-service>.onrender.com
 4. Activate the sprint.
 5. Monitor progress from Sprints and Board.
 
+### Plan a sprint from a file
+
+A `SPRINT_*.md` file becomes a sprint with tickets when an agent saves it with the
+Write tool (not Edit), when the agent watcher first scans the project, or when you run:
+
+```bash
+python3 tools/ingest_sprint.py SPRINT_1.md --dry-run   # show what would be read
+python3 tools/ingest_sprint.py SPRINT_1.md --activate
+```
+
+`CLAUDE.md` has a template. What is read from the file:
+
+| Part | Rule |
+|------|------|
+| Sprint name | The first `#` heading, or the file name if there is none. |
+| Ticket table | Needs the columns `ID`, `Title` and `Squad`, in any order. `Description`, `Size` and `Dependencies` are copied into the ticket description. |
+| `ID` | Must contain a number: `T1`, `TASK-001`, `FE-2a`. |
+| `Squad` | `Lead: name. Executor: name`. The first executor gets the ticket, otherwise the lead. The command registers unknown names as new agents; the watcher leaves those tickets unassigned. |
+| Priority | The closest `P0` to `P3` heading above the table, otherwise P2. |
+| `Status` | Ignored. New tickets always start in todo. |
+
+Tables inside code blocks are ignored. Write a literal `|` inside a cell as `\|`. Rows
+that cannot be read are skipped with a warning that gives the line number. A file without
+any tickets creates nothing.
+
+Loading the same file again is safe:
+
+- A sprint with the same name in the same project is reused, so give each sprint its own name.
+- Only rows that are not on the board yet are added. Existing tickets are never changed,
+  even if the row was reworded. Edit those on the board.
+- Renaming a ticket or moving it to another sprint does not bring it back, but deleting it
+  does. Cancel it instead, or remove the row from the file.
+- New rows are not added to a completed or cancelled sprint. Use a new sprint name.
+
+Duplicates created by earlier versions are not cleaned up; delete them from Sprints.
+
 ### Review agent work
 
 1. Open Board.

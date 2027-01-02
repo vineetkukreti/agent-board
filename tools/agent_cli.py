@@ -409,6 +409,8 @@ def cmd_sprint_ingest(args):
 
     agents = set(t.get("assignee_name", "") for t in sprint_data.get("tickets", []) if t.get("assignee_name"))
     print(f"  {C.BOLD}Agents:{C.RESET}  {len(agents)} — {', '.join(sorted(agents))}")
+    for warning in sprint_data.get("warnings", []):
+        print(f"  {C.YELLOW}Skipped {warning}{C.RESET}")
 
     if getattr(args, "dry_run", False):
         print(f"\n  {C.YELLOW}DRY RUN — nothing created{C.RESET}")
