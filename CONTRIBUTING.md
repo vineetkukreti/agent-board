@@ -257,7 +257,18 @@ Foreign key cascades: deleting a project cascades to its tickets, sprints, and s
 
 1. Add a subcommand to `tools/agent_cli.py` using argparse
 2. Implement the logic using `AgentBoard` from `tools/agent_sdk.py`
-3. Test: `python3 tools/agent_cli.py <your-command> --help`
+3. Exit through `_error()` when the board did not do what was asked, so scripts see a failure
+4. Add a test in `tools/tests/` and run the suite (below)
+
+### Testing the CLI and SDK
+
+```bash
+backend/venv/bin/pip install pytest
+backend/venv/bin/python -m pytest tools/tests
+```
+
+The tests start the real backend on a free local port with a temporary database.
+They never use `backend/data/` or a board running on port 8001.
 
 ### Modifying the Database Schema
 
