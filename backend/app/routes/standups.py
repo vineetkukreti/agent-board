@@ -65,12 +65,20 @@ async def submit_standup(
         raise HTTPException(status_code=404, detail="Agent not found")
 
     try:
+        # Resolve the existing projectless row in the INSERT so concurrent writers
+        # serialize the lookup and write. NULL project IDs bypass the unique key.
         cursor = await db.execute(
             """
             INSERT INTO standup_entries
-                (agent_id, project_id, date, yesterday, today, blockers, metadata)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(agent_id, project_id, date) DO UPDATE SET
+                (id, agent_id, project_id, date, yesterday, today, blockers, metadata)
+            VALUES (
+                (SELECT id FROM standup_entries
+                 WHERE :project_id IS NULL AND project_id IS NULL
+                   AND agent_id = :agent_id AND date = :date
+                 ORDER BY id DESC LIMIT 1),
+                :agent_id, :project_id, :date, :yesterday, :today, :blockers, :metadata
+            )
+            ON CONFLICT DO UPDATE SET
                 yesterday = excluded.yesterday,
                 today     = excluded.today,
                 blockers  = excluded.blockers,
@@ -78,15 +86,15 @@ async def submit_standup(
             RETURNING id, agent_id, project_id, date, yesterday, today,
                       blockers, metadata, created_at
             """,
-            (
-                body.agent_id,
-                body.project_id,
-                entry_date,
-                body.yesterday,
-                body.today,
-                body.blockers,
-                body.metadata or "{}",
-            ),
+            {
+                "agent_id": body.agent_id,
+                "project_id": body.project_id,
+                "date": entry_date,
+                "yesterday": body.yesterday,
+                "today": body.today,
+                "blockers": body.blockers,
+                "metadata": body.metadata or "{}",
+            },
         )
         row = await cursor.fetchone()
         await log_activity(
