@@ -11,6 +11,11 @@ Subcommands:
     my-tickets                           List assigned tickets
     sprint <sprint_id>                   Show sprint status
 
+--url, --api-key, --agent and --json work before or after the subcommand.
+
+Exit status: 0 on success, 1 when the board could not do what was asked,
+2 for invalid arguments.
+
 Uses AgentBoard SDK from agent_sdk.py.
 """
 
@@ -135,6 +140,37 @@ def _make_board(args) -> AgentBoard:
     )
 
 
+def _detail(body) -> str:
+    return str(body.get("detail", body)) if isinstance(body, dict) else str(body)
+
+
+def _find_project_id(base: str, api_key: str | None, project: str) -> int:
+    """Resolve a project slug or name to its ID, or exit with an error."""
+    sc, body = _http("GET", f"{base}/api/v1/projects/", api_key=api_key)
+    if sc != 200:
+        _error(f"Failed to fetch projects: {_detail(body)}")
+    wanted = project.strip().lower()
+    for p in body.get("data", []):
+        if wanted in (p.get("slug", "").lower(), p.get("name", "").lower()):
+            return p["id"]
+    _error(f"Project '{project}' not found")
+
+
+def _fetch_sprint_tickets(base: str, api_key: str | None, sprint_id: int) -> list[dict]:
+    """Return every ticket in a sprint (the API caps a page at 200), or exit."""
+    tickets: list[dict] = []
+    page = pages = 1
+    while page <= pages:
+        sc, body = _http("GET", f"{base}/api/v1/tickets/", api_key=api_key,
+                         params={"sprint_id": sprint_id, "per_page": 200, "page": page})
+        if sc != 200:
+            _error(f"Failed to fetch tickets for sprint #{sprint_id}: {_detail(body)}")
+        tickets.extend(body.get("data", []))
+        pages = body.get("pagination", {}).get("pages", 1)
+        page += 1
+    return tickets
+
+
 # ---------------------------------------------------------------------------
 # Subcommand handlers
 # ---------------------------------------------------------------------------
@@ -143,7 +179,7 @@ def cmd_start(args):
     board = _make_board(args)
     result = board.start_ticket(args.ticket_id)
     if not result:
-        _error(f"Failed to start ticket #{args.ticket_id}")
+        _error(f"Failed to start ticket #{args.ticket_id}: {board.last_error}")
     if args.json:
         _json_out(result)
     else:
@@ -154,7 +190,7 @@ def cmd_done(args):
     board = _make_board(args)
     result = board.done_ticket(args.ticket_id, summary=args.summary or "")
     if not result:
-        _error(f"Failed to complete ticket #{args.ticket_id}")
+        _error(f"Failed to complete ticket #{args.ticket_id}: {board.last_error}")
     if args.json:
         _json_out(result)
     else:
@@ -172,7 +208,7 @@ def cmd_create(args):
         description=args.description or "",
     )
     if not result:
-        _error("Failed to create ticket")
+        _error(f"Failed to create ticket: {board.last_error}")
     if args.json:
         _json_out(result)
     else:
@@ -185,7 +221,7 @@ def cmd_heartbeat(args):
     board = _make_board(args)
     result = board.heartbeat()
     if not result:
-        _error("Heartbeat failed")
+        _error(f"Heartbeat failed: {board.last_error}")
     if args.json:
         _json_out(result)
     else:
@@ -200,7 +236,7 @@ def cmd_standup(args):
         blockers=args.blockers or "",
     )
     if not result:
-        _error("Failed to submit standup")
+        _error(f"Failed to submit standup: {board.last_error}")
     if args.json:
         _json_out(result)
     else:
@@ -214,6 +250,8 @@ def cmd_standup(args):
 def cmd_my_tickets(args):
     board = _make_board(args)
     tickets = board.get_my_tickets()
+    if board.last_error:
+        _error(f"Failed to list tickets: {board.last_error}")
     if args.json:
         _json_out(tickets)
         return
@@ -251,46 +289,43 @@ def cmd_sprint(args):
     print(f"  {C.BOLD}Dates:{C.RESET}   {sprint.get('start_date', '?')} -> {sprint.get('end_date', '?')}")
     print(f"  {C.BOLD}Project:{C.RESET} {sprint.get('project_name', '?')}")
 
-    sc2, tbody = _http("GET", f"{base}/api/v1/tickets/", api_key=api_key,
-                        params={"sprint_id": args.sprint_id, "per_page": 200})
-    if sc2 == 200:
-        tickets = tbody.get("data", [])
-        total = len(tickets)
-        done = sum(1 for t in tickets if t.get("status") == "done")
-        in_prog = sum(1 for t in tickets if t.get("status") == "in_progress")
-        blocked = sum(1 for t in tickets if t.get("status") == "blocked")
-        todo = sum(1 for t in tickets if t.get("status") == "todo")
-        review = sum(1 for t in tickets if t.get("status") == "review")
-        print(f"\n  {C.BOLD}Tickets:{C.RESET} {total} total")
-        if total > 0:
-            pct = round(done / total * 100)
-            bar_len = 30
-            filled = round(pct / 100 * bar_len)
-            bar = f"{C.GREEN}{'█' * filled}{C.DIM}{'░' * (bar_len - filled)}{C.RESET}"
-            print(f"  {bar} {pct}%")
-            print(f"  {C.GREEN}✓ {done} done{C.RESET}  {C.BLUE}● {in_prog} wip{C.RESET}  "
-                  f"{C.MAGENTA}◎ {review} review{C.RESET}  {C.WHITE}○ {todo} todo{C.RESET}  "
-                  f"{C.RED}✗ {blocked} blocked{C.RESET}")
+    tickets = _fetch_sprint_tickets(base, api_key, args.sprint_id)
+    total = len(tickets)
+    done = sum(1 for t in tickets if t.get("status") == "done")
+    in_prog = sum(1 for t in tickets if t.get("status") == "in_progress")
+    blocked = sum(1 for t in tickets if t.get("status") == "blocked")
+    todo = sum(1 for t in tickets if t.get("status") == "todo")
+    review = sum(1 for t in tickets if t.get("status") == "review")
+    print(f"\n  {C.BOLD}Tickets:{C.RESET} {total} total")
+    if total > 0:
+        pct = round(done / total * 100)
+        bar_len = 30
+        filled = round(pct / 100 * bar_len)
+        bar = f"{C.GREEN}{'█' * filled}{C.DIM}{'░' * (bar_len - filled)}{C.RESET}"
+        print(f"  {bar} {pct}%")
+        print(f"  {C.GREEN}✓ {done} done{C.RESET}  {C.BLUE}● {in_prog} wip{C.RESET}  "
+              f"{C.MAGENTA}◎ {review} review{C.RESET}  {C.WHITE}○ {todo} todo{C.RESET}  "
+              f"{C.RED}✗ {blocked} blocked{C.RESET}")
 
-        # Team allocation
-        agents = {}
-        for t in tickets:
-            name = t.get("assignee_name") or "Unassigned"
-            if name not in agents:
-                agents[name] = {"total": 0, "done": 0}
-            agents[name]["total"] += 1
-            if t.get("status") == "done":
-                agents[name]["done"] += 1
+    # Team allocation
+    agents = {}
+    for t in tickets:
+        name = t.get("assignee_name") or "Unassigned"
+        if name not in agents:
+            agents[name] = {"total": 0, "done": 0}
+        agents[name]["total"] += 1
+        if t.get("status") == "done":
+            agents[name]["done"] += 1
 
-        if agents:
-            print(f"\n  {C.BOLD}Team:{C.RESET}")
-            for name, stats in sorted(agents.items(), key=lambda x: -x[1]["total"]):
-                pct = round(stats["done"] / stats["total"] * 100) if stats["total"] else 0
-                print(f"    {C.CYAN}{name:15s}{C.RESET} {stats['done']}/{stats['total']} done ({pct}%)")
+    if agents:
+        print(f"\n  {C.BOLD}Team:{C.RESET}")
+        for name, stats in sorted(agents.items(), key=lambda x: -x[1]["total"]):
+            pct = round(stats["done"] / stats["total"] * 100) if stats["total"] else 0
+            print(f"    {C.CYAN}{name:15s}{C.RESET} {stats['done']}/{stats['total']} done ({pct}%)")
 
-        print(f"\n  {C.BOLD}Tickets:{C.RESET}")
-        for t in tickets:
-            print(_ticket_line(t))
+    print(f"\n  {C.BOLD}Tickets:{C.RESET}")
+    for t in tickets:
+        print(_ticket_line(t))
 
 
 def cmd_sprint_list(args):
@@ -299,13 +334,7 @@ def cmd_sprint_list(args):
     base = args.url.rstrip("/")
     params = {}
     if getattr(args, "project", None):
-        # Resolve project name to ID
-        sc, pdata = _http("GET", f"{base}/api/v1/projects/", api_key=api_key)
-        if sc == 200:
-            for p in pdata.get("data", pdata if isinstance(pdata, list) else []):
-                if p.get("slug") == args.project or p.get("name", "").lower() == args.project.lower():
-                    params["project_id"] = p["id"]
-                    break
+        params["project_id"] = _find_project_id(base, api_key, args.project)
 
     sc, body = _http("GET", f"{base}/api/v1/sprints/", api_key=api_key, params=params)
     if sc != 200:
@@ -336,16 +365,7 @@ def cmd_sprint_create(args):
     api_key = _resolve_api_key(args)
     base = args.url.rstrip("/")
 
-    # Resolve project
-    sc, pdata = _http("GET", f"{base}/api/v1/projects/", api_key=api_key)
-    project_id = None
-    if sc == 200:
-        for p in pdata.get("data", pdata if isinstance(pdata, list) else []):
-            if p.get("slug") == args.project or p.get("name", "").lower() == args.project.lower():
-                project_id = p["id"]
-                break
-    if not project_id:
-        _error(f"Project '{args.project}' not found")
+    project_id = _find_project_id(base, api_key, args.project)
 
     payload = {
         "name": args.name,
@@ -357,19 +377,20 @@ def cmd_sprint_create(args):
     sc, body = _http("POST", f"{base}/api/v1/sprints/", payload=payload, api_key=api_key)
     if sc not in (200, 201):
         _error(f"Failed to create sprint: {body}")
+
+    sid = body.get("id", "?")
+    if args.activate:
+        sc2, activated = _http("POST", f"{base}/api/v1/sprints/{sid}/activate", payload={}, api_key=api_key)
+        if sc2 != 200:
+            _error(f"Sprint #{sid} was created but not activated: {_detail(activated)}")
+        body = {**body, "status": "active"}
+
     if args.json:
         _json_out(body)
         return
-
-    sid = body.get("id", "?")
     _success(f"Sprint #{sid} created: {args.name}")
-
     if args.activate:
-        sc2, _ = _http("POST", f"{base}/api/v1/sprints/{sid}/activate", payload={}, api_key=api_key)
-        if sc2 == 200:
-            print(f"  {C.GREEN}Sprint activated!{C.RESET}")
-        else:
-            print(f"  {C.YELLOW}Could not activate (another sprint may be active){C.RESET}")
+        print(f"  {C.GREEN}Sprint activated!{C.RESET}")
 
 
 def cmd_sprint_ingest(args):
@@ -393,6 +414,8 @@ def cmd_sprint_ingest(args):
 
     if args.json:
         _json_out(sprint_data)
+        if not args.dry_run:
+            print("Note: --json only parses the file; nothing was created.", file=sys.stderr)
         return
 
     _header(f"Sprint: {sprint_data.get('name', '?')}")
@@ -414,6 +437,10 @@ def cmd_sprint_ingest(args):
         print(f"\n  {C.YELLOW}DRY RUN — nothing created{C.RESET}")
         return
 
+    if not sprint_data.get("tickets"):
+        _error("No tickets found, so nothing was created. Ticket rows need the seven columns "
+               "from CLAUDE.md and an ID like TASK-001 (not T1).")
+
     # Run the full ingest
     print(f"\n  {C.CYAN}Ingesting...{C.RESET}")
     project_dir = getattr(args, "project_dir", None) or str(Path(filepath).parent)
@@ -421,15 +448,21 @@ def cmd_sprint_ingest(args):
         # Use subprocess to run the ingester properly
         import subprocess
         cmd = [sys.executable, str(Path(__file__).parent / "ingest_sprint.py"), filepath,
-               "--project", project_dir]
+               "--project", project_dir, "--url", args.url]
         if getattr(args, "activate", False):
             cmd.append("--activate")
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        env = dict(os.environ)
+        api_key = _resolve_api_key(args)
+        if api_key:
+            env["AGENT_BOARD_API_KEY"] = api_key  # not argv, where other users could see it
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=env)
         print(result.stdout)
         if result.returncode != 0 and result.stderr:
-            print(f"  {C.RED}{result.stderr}{C.RESET}")
+            print(f"  {C.RED}{result.stderr}{C.RESET}", file=sys.stderr)
     except Exception as e:
         _error(f"Ingest failed: {e}")
+    if result.returncode != 0:
+        _error("Sprint ingest did not complete; see the output above.")
 
 
 def cmd_sprint_scan(args):
@@ -627,6 +660,14 @@ def main():
     # project-scan
     p_pscan = sub.add_parser("project-scan", help="Scan a project directory")
     p_pscan.add_argument("--dir", default=None, help="Directory to scan (defaults to cwd)")
+
+    # Accept the global options after the subcommand too. SUPPRESS keeps a
+    # subcommand's unset default from overwriting a value given before it.
+    for p in sub.choices.values():
+        p.add_argument("--url", default=argparse.SUPPRESS, help="Agent Board API URL")
+        p.add_argument("--api-key", default=argparse.SUPPRESS, help="API key")
+        p.add_argument("--agent", default=argparse.SUPPRESS, help="Agent name")
+        p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Output as JSON")
 
     args = parser.parse_args()
 

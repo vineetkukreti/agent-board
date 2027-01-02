@@ -18,6 +18,14 @@ API key resolution order:
     1. Explicit api_key argument
     2. AGENT_BOARD_API_KEY environment variable
     3. tools/agent_keys.json keyed by agent_name
+
+Error handling:
+    Methods never raise. They return {} or [] on failure and describe the
+    problem in board.last_error, which is None when nothing went wrong:
+
+        tickets = board.get_my_tickets()
+        if board.last_error:
+            ...  # the list is empty or incomplete because a request failed
 """
 
 from __future__ import annotations
@@ -29,6 +37,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+DEFAULT_TIMEOUT = 10.0  # seconds; without one, a hung board would hang the agent
 
 logger = logging.getLogger("agent_board_sdk")
 if not logger.handlers:
@@ -46,11 +56,12 @@ def _http(
     payload: dict | None = None,
     api_key: str | None = None,
     params: dict | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
 ) -> tuple[int, Any]:
     """
     Make an HTTP request and return (status_code, parsed_body).
 
-    Never raises — on network/decode errors returns (-1, error_string).
+    Never raises — on network/timeout/decode errors returns (-1, error_string).
     """
     if params:
         from urllib.parse import urlencode
@@ -63,7 +74,7 @@ def _http(
 
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode()
             body = json.loads(raw) if raw else {}
             return resp.status, body
@@ -115,6 +126,15 @@ class AgentBoard:
     agent_name : str | None
         The agent's registered name (e.g. "rahul"). Used for key lookup
         from agent_keys.json and as the default author on standups.
+    timeout : float
+        Seconds to wait for the board before a request counts as failed.
+
+    Attributes
+    ----------
+    last_error : str | None
+        What went wrong in the most recent method call, or None. It can be
+        set on a call that returned a result, e.g. a ticket created without
+        an assignee because the agent is not registered.
     """
 
     def __init__(
@@ -122,9 +142,12 @@ class AgentBoard:
         url: str = "http://localhost:8001",
         api_key: str | None = None,
         agent_name: str | None = None,
+        timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
         self._base = url.rstrip("/")
         self._name = agent_name
+        self._timeout = timeout
+        self.last_error: str | None = None
 
         # Key resolution
         if api_key:
@@ -155,51 +178,47 @@ class AgentBoard:
         return f"{self._base}{path}"
 
     def _get(self, path: str, params: dict | None = None) -> tuple[int, Any]:
-        return _http("GET", self._url(path), api_key=self._key, params=params)
+        return _http("GET", self._url(path), api_key=self._key, params=params, timeout=self._timeout)
 
     def _post(self, path: str, payload: dict) -> tuple[int, Any]:
-        return _http("POST", self._url(path), payload=payload, api_key=self._key)
+        return _http("POST", self._url(path), payload=payload, api_key=self._key, timeout=self._timeout)
 
     def _put(self, path: str, payload: dict) -> tuple[int, Any]:
-        return _http("PUT", self._url(path), payload=payload, api_key=self._key)
+        return _http("PUT", self._url(path), payload=payload, api_key=self._key, timeout=self._timeout)
 
     def _warn(self, action: str, sc: int, body: Any) -> None:
         detail = body.get("detail", body) if isinstance(body, dict) else body
-        logger.warning("[%s] %s failed (%s): %s", self._name or "agent", action, sc, detail)
+        self._problem(f"{action} failed ({sc}): {detail}")
+
+    def _problem(self, message: str) -> None:
+        """Log a problem and keep it for callers in last_error."""
+        self.last_error = message
+        logger.warning("[%s] %s", self._name or "agent", message)
 
     def _resolve_agent_id(self) -> int | None:
-        """
-        Return the numeric agent ID for this instance's agent_name by querying
-        the board. Result is cached after the first successful lookup.
-        """
-        if self._agent_id is not None:
-            return self._agent_id
-        if not self._name:
-            logger.warning("agent_name not set — cannot resolve agent_id")
-            return None
+        """Return this instance's agent ID, cached after the first successful lookup."""
+        if self._agent_id is None:
+            if not self._name:
+                self._problem("agent_name not set — cannot resolve agent_id")
+                return None
+            self._agent_id = self._find_agent_id(self._name)
+        return self._agent_id
 
-        sc, body = self._get("/api/v1/agents/", {"per_page": 200})
-        if sc != 200:
-            self._warn("resolve_agent_id", sc, body)
-            return None
-
-        for agent in body.get("data", []):
-            if agent.get("name") == self._name:
-                self._agent_id = agent["id"]
-                return self._agent_id
-
-        # Paginate if needed
-        pages = body.get("pagination", {}).get("pages", 1)
-        for page in range(2, pages + 1):
+    def _find_agent_id(self, name: str) -> int | None:
+        """Look an agent up by its registered name, across all result pages."""
+        page = pages = 1
+        while page <= pages:
             sc, body = self._get("/api/v1/agents/", {"per_page": 200, "page": page})
             if sc != 200:
-                break
+                self._warn("resolve_agent_id", sc, body)
+                return None
             for agent in body.get("data", []):
-                if agent.get("name") == self._name:
-                    self._agent_id = agent["id"]
-                    return self._agent_id
+                if agent.get("name") == name:
+                    return agent["id"]
+            pages = body.get("pagination", {}).get("pages", 1)
+            page += 1
 
-        logger.warning("Agent '%s' not found on the board.", self._name)
+        self._problem(f"Agent '{name}' not found on the board.")
         return None
 
     def _resolve_project_id(self, project: str) -> int | None:
@@ -218,7 +237,7 @@ class AgentBoard:
             if p.get("name", "").lower() == project_lower:
                 return p["id"]
 
-        logger.warning("Project '%s' not found on the board.", project)
+        self._problem(f"Project '{project}' not found on the board.")
         return None
 
     # -----------------------------------------------------------------------
@@ -231,6 +250,7 @@ class AgentBoard:
 
         Returns the response dict, or an empty dict on failure.
         """
+        self.last_error = None
         agent_id = self._resolve_agent_id()
         if agent_id is None:
             return {}
@@ -268,6 +288,7 @@ class AgentBoard:
             Full ticket object. Check ticket["id"] for the new ticket ID.
             Returns empty dict on failure.
         """
+        self.last_error = None
         project_id = self._resolve_project_id(project)
         if project_id is None:
             return {}
@@ -297,6 +318,7 @@ class AgentBoard:
 
         Returns the updated ticket dict, or empty dict on failure.
         """
+        self.last_error = None
         sc, body = self._post(f"/api/v1/tickets/{ticket_id}/start", {})
         if sc != 200:
             self._warn(f"start_ticket({ticket_id})", sc, body)
@@ -327,16 +349,13 @@ class AgentBoard:
         dict
             Updated ticket dict, or empty dict on failure.
         """
+        self.last_error = None
         payload: dict = {"reason": reason}
 
         if blocked_by_agent:
-            # Look up the blocking agent's ID
-            sc, body = self._get("/api/v1/agents/", {"per_page": 200})
-            if sc == 200:
-                for agent in body.get("data", []):
-                    if agent.get("name") == blocked_by_agent:
-                        payload["blocked_by_agent_id"] = agent["id"]
-                        break
+            blocker_id = self._find_agent_id(blocked_by_agent)
+            if blocker_id is not None:
+                payload["blocked_by_agent_id"] = blocker_id
 
         sc, body = self._post(f"/api/v1/tickets/{ticket_id}/block", payload)
         if sc != 200:
@@ -350,6 +369,7 @@ class AgentBoard:
 
         Returns the updated ticket dict, or empty dict on failure.
         """
+        self.last_error = None
         sc, body = self._post(f"/api/v1/tickets/{ticket_id}/unblock", {})
         if sc != 200:
             self._warn(f"unblock_ticket({ticket_id})", sc, body)
@@ -362,6 +382,7 @@ class AgentBoard:
 
         Returns the updated ticket dict, or empty dict on failure.
         """
+        self.last_error = None
         sc, body = self._post(f"/api/v1/tickets/{ticket_id}/review", {})
         if sc != 200:
             self._warn(f"review_ticket({ticket_id})", sc, body)
@@ -384,6 +405,7 @@ class AgentBoard:
         dict
             Updated ticket dict, or empty dict on failure.
         """
+        self.last_error = None
         params: dict = {}
         if summary:
             params["close_summary"] = summary
@@ -393,7 +415,7 @@ class AgentBoard:
             from urllib.parse import urlencode
             url = f"{url}?{urlencode(params)}"
 
-        sc, body = _http("POST", url, payload={}, api_key=self._key)
+        sc, body = _http("POST", url, payload={}, api_key=self._key, timeout=self._timeout)
         if sc != 200:
             self._warn(f"done_ticket({ticket_id})", sc, body)
             return {}
@@ -415,9 +437,9 @@ class AgentBoard:
         dict
             Created comment object, or empty dict on failure.
         """
+        self.last_error = None
         agent_id = self._resolve_agent_id()
         if agent_id is None:
-            logger.warning("Cannot comment: agent_id unknown for '%s'", self._name)
             return {}
 
         payload = {"body": body, "author_id": agent_id}
@@ -453,6 +475,7 @@ class AgentBoard:
         dict
             Created standup entry, or empty dict on failure.
         """
+        self.last_error = None
         agent_id = self._resolve_agent_id()
         if agent_id is None:
             return {}
@@ -482,8 +505,10 @@ class AgentBoard:
         Returns
         -------
         list[dict]
-            List of ticket dicts (may be empty). On error, returns [].
+            List of ticket dicts (may be empty). If a request fails, the list
+            is empty or incomplete and last_error is set.
         """
+        self.last_error = None
         agent_id = self._resolve_agent_id()
         if agent_id is None:
             return []

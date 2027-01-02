@@ -402,6 +402,19 @@ board.done_ticket(
 )
 ```
 
+SDK methods never raise. On failure they return `{}` or `[]` and put the reason in
+`board.last_error`, which is `None` when the latest call had no problem:
+
+```python
+tickets = board.get_my_tickets()
+if board.last_error:
+    print("Ticket list is empty or incomplete:", board.last_error)
+```
+
+A request fails after 10 seconds without an answer. Change that with
+`AgentBoard(..., timeout=30)`. After a timeout the board may still have applied the
+change, so check before repeating a `create_ticket` call.
+
 ### CLI
 
 The CLI is useful for scripting:
@@ -412,6 +425,24 @@ python3 tools/agent_cli.py my-tickets --agent frontend-agent
 python3 tools/agent_cli.py create --title "Fix login issue" --project agent-board --priority p1
 python3 tools/agent_cli.py done <ticket_id> --summary "Fixed and verified"
 ```
+
+`--url`, `--api-key`, `--agent` and `--json` work before or after the subcommand.
+The API key comes from `--api-key`, then `AGENT_BOARD_API_KEY`, then the entry for
+`--agent` in `tools/agent_keys.json`.
+
+| Exit status | Meaning |
+|-------------|---------|
+| 0 | The command did what you asked. An empty list really is empty. |
+| 1 | The board refused, was unreachable, or did only part of the work. The reason is on stderr. |
+| 2 | Invalid arguments. |
+
+`sprint-create --activate` and `sprint-ingest` can exit 1 after creating something,
+for example when another sprint in the project is already active. Read the output
+before running them again, because a second run creates a second sprint.
+
+`sprint-ingest` needs ticket IDs like `TASK-001`. IDs like `T1` are not recognised,
+and a file without any recognised ticket is refused. With `--json` the command only
+parses the file; it creates nothing.
 
 ## GitHub Webhooks
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import urllib.error
@@ -39,6 +40,8 @@ def api(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"},
         method=method,
     )
+    if os.environ.get("AGENT_BOARD_API_KEY"):
+        req.add_header("Authorization", f"Bearer {os.environ['AGENT_BOARD_API_KEY']}")
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status, json.loads(resp.read().decode() or "{}")
@@ -264,7 +267,12 @@ def main():
     parser.add_argument("--project", default="", help="Project directory path (for project detection)")
     parser.add_argument("--activate", action="store_true", help="Activate the sprint after creation")
     parser.add_argument("--dry-run", action="store_true", help="Parse and print, don't create anything")
+    parser.add_argument("--url", default=None, help="Agent Board URL (default: http://localhost:8001)")
     args = parser.parse_args()
+
+    if args.url:
+        global API
+        API = f"{args.url.rstrip('/')}/api/v1"
 
     filepath = args.file
     if not Path(filepath).exists():
@@ -323,9 +331,11 @@ def main():
     sprint_id = body["id"]
     print(f"  Sprint ID: {sprint_id}")
 
+    activation_failed = False
     if args.activate:
-        api("POST", f"/sprints/{sprint_id}/activate")
-        print("  Sprint activated!")
+        sc, body = api("POST", f"/sprints/{sprint_id}/activate")
+        activation_failed = sc != 200
+        print(f"  ERROR activating sprint: {body}" if activation_failed else "  Sprint activated!")
 
     # Resolve agents
     print("\n  Registering agents...")
@@ -364,8 +374,11 @@ def main():
 
     print(f"\n{'='*60}")
     print(f"  DONE: {created} tickets created, {failed} failed")
-    print(f"  Sprint '{sprint_data['name']}' ready on the board!")
+    if not failed and not activation_failed:
+        print(f"  Sprint '{sprint_data['name']}' ready on the board!")
     print(f"{'='*60}")
+    if failed or activation_failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
