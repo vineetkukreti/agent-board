@@ -172,6 +172,7 @@ agent-board/
 - [Full user and operator guide](docs/user-guide.md) — what Agent Board is, how to use every screen, workflows, agent tracking, API, deployment, and troubleshooting.
 - [Architecture guide](docs/architecture.md) — where frontend/backend code belongs, route registration, and contribution rules.
 - [Operations guide](docs/operations.md) — local process manager, logs, hooks, watcher, flush daemon, and common local debugging commands.
+- [Ticket withdrawal workflow](docs/withdrawal-workflow.md) — withdrawing finished tickets with what-must-go / what-must-stay lists and mandatory cleanup checks.
 - [Contributing guide](CONTRIBUTING.md) — architecture walkthrough and contribution guidelines.
 
 ---
@@ -222,7 +223,7 @@ All endpoints under `/api/v1/`. Full docs at `/docs`.
 |----------|-----------|
 | Auth | `POST /auth/login`, `POST /auth/register` |
 | Agents | CRUD + heartbeat + rotate key |
-| Tickets | CRUD + start / review / done / block / unblock + comments + blockers |
+| Tickets | CRUD + start / review / done / block / unblock / withdraw + comments + blockers |
 | Sprints | CRUD + activate + complete + kanban board |
 | Standups | CRUD |
 | Dashboard | `GET /dashboard/` — single snapshot of the full system |
