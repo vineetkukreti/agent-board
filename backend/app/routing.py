@@ -25,6 +25,7 @@ from app.routes import (
     tickets,
     tracking,
     webhooks,
+    withdrawals,
 )
 
 
@@ -42,6 +43,7 @@ API_ROUTES = (
     RouteConfig(teams.router, "/api/v1/teams", "teams"),
     RouteConfig(projects.router, "/api/v1/projects", "projects"),
     RouteConfig(tickets.router, "/api/v1/tickets", "tickets"),
+    RouteConfig(withdrawals.router, "/api/v1/tickets", "tickets"),
     RouteConfig(sprints.router, "/api/v1/sprints", "sprints"),
     RouteConfig(standups.router, "/api/v1/standups", "standups"),
     RouteConfig(dashboard.router, "/api/v1/dashboard", "dashboard"),

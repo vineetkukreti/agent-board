@@ -368,7 +368,16 @@ class AgentBoard:
             return {}
         return body
 
-    def done_ticket(self, ticket_id: int, summary: str = "") -> dict:
+    def done_ticket(
+        self,
+        ticket_id: int,
+        summary: str = "",
+        *,
+        must_remove_checked: bool | None = None,
+        must_remove_note: str | None = None,
+        must_keep_checked: bool | None = None,
+        must_keep_note: str | None = None,
+    ) -> dict:
         """
         Mark a ticket as done.
 
@@ -378,6 +387,16 @@ class AgentBoard:
             The ticket to close.
         summary : str
             Optional closing summary (stored as close_summary).
+        must_remove_checked : bool | None
+            Inline check confirming all "what must go" items were removed
+            (for withdrawal cleanup follow-up tickets).
+        must_remove_note : str | None
+            Optional verification note for the "what must go" check.
+        must_keep_checked : bool | None
+            Inline check confirming all "what must stay" items remain intact
+            (for withdrawal cleanup follow-up tickets).
+        must_keep_note : str | None
+            Optional verification note for the "what must stay" check.
 
         Returns
         -------
@@ -388,14 +407,92 @@ class AgentBoard:
         if summary:
             params["close_summary"] = summary
 
+        payload: dict[str, Any] = {}
+        if must_remove_checked is not None:
+            payload["must_remove_checked"] = must_remove_checked
+        if must_remove_note is not None:
+            payload["must_remove_note"] = must_remove_note
+        if must_keep_checked is not None:
+            payload["must_keep_checked"] = must_keep_checked
+        if must_keep_note is not None:
+            payload["must_keep_note"] = must_keep_note
+
         url = self._url(f"/api/v1/tickets/{ticket_id}/done")
         if params:
             from urllib.parse import urlencode
             url = f"{url}?{urlencode(params)}"
 
-        sc, body = _http("POST", url, payload={}, api_key=self._key)
+        sc, body = _http("POST", url, payload=payload, api_key=self._key)
         if sc != 200:
             self._warn(f"done_ticket({ticket_id})", sc, body)
+            return {}
+        return body
+
+    def withdraw_ticket(
+        self,
+        ticket_id: int,
+        reason: str = "",
+        must_remove: list[str] | None = None,
+        must_keep: list[str] | None = None,
+        assignee_id: int | None = None,
+        priority: str | None = None,
+    ) -> dict:
+        """
+        Withdraw a ticket.
+
+        When the ticket already has completed or in-progress work, ``must_remove``
+        is required and a linked cleanup follow-up ticket is opened. When withdrawn
+        before any work, the ticket is cancelled directly with no follow-up.
+        """
+        payload: dict[str, Any] = {}
+        if reason:
+            payload["reason"] = reason
+        if must_remove is not None:
+            payload["must_remove"] = must_remove
+        if must_keep is not None:
+            payload["must_keep"] = must_keep
+        if assignee_id is not None:
+            payload["assignee_id"] = assignee_id
+        if priority is not None:
+            payload["priority"] = priority
+
+        sc, body = self._post(f"/api/v1/tickets/{ticket_id}/withdraw", payload)
+        if sc != 200:
+            self._warn(f"withdraw_ticket({ticket_id})", sc, body)
+            return {}
+        return body
+
+    def record_withdrawal_checks(
+        self,
+        ticket_id: int,
+        *,
+        must_remove_verified: bool | None = None,
+        must_remove_note: str | None = None,
+        must_keep_verified: bool | None = None,
+        must_keep_note: str | None = None,
+    ) -> dict:
+        """Record verification checks on a withdrawal cleanup follow-up ticket."""
+        payload: dict[str, Any] = {}
+        if must_remove_verified is not None:
+            payload["must_remove_verified"] = must_remove_verified
+        if must_remove_note is not None:
+            payload["must_remove_note"] = must_remove_note
+        if must_keep_verified is not None:
+            payload["must_keep_verified"] = must_keep_verified
+        if must_keep_note is not None:
+            payload["must_keep_note"] = must_keep_note
+
+        sc, body = self._post(f"/api/v1/tickets/{ticket_id}/withdrawal-checks", payload)
+        if sc != 200:
+            self._warn(f"record_withdrawal_checks({ticket_id})", sc, body)
+            return {}
+        return body
+
+    def get_withdrawal(self, ticket_id: int) -> dict:
+        """Return withdrawal / cleanup status for a ticket."""
+        sc, body = self._get(f"/api/v1/tickets/{ticket_id}/withdrawal")
+        if sc != 200:
+            self._warn(f"get_withdrawal({ticket_id})", sc, body)
             return {}
         return body
 

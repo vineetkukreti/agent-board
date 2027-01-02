@@ -458,7 +458,7 @@ Main route groups:
 | `/agent-types` | Agent role definitions. |
 | `/teams` | Team management. |
 | `/projects` | Project management. |
-| `/tickets` | Ticket board, ticket state transitions, comments, blockers. |
+| `/tickets` | Ticket board, ticket state transitions, withdrawals and cleanup checks, comments, blockers. See [withdrawal workflow](withdrawal-workflow.md). |
 | `/sprints` | Sprint planning and sprint board data. |
 | `/standups` | Daily standup updates. |
 | `/dashboard` | Combined dashboard snapshot. |
