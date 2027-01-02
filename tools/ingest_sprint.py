@@ -6,6 +6,9 @@ Parses the markdown table format used by Manish/agents to plan sprints,
 creates the sprint on the board, registers missing agents, and creates
 all tickets with proper assignments.
 
+Running it again for the same file is safe: a sprint with the same name in the
+same project is reused, and only tickets that are not on the board yet are added.
+
 Usage:
     python tools/ingest_sprint.py /path/to/SPRINT_1.md
     python tools/ingest_sprint.py /path/to/SPRINT_1.md --dry-run
@@ -20,6 +23,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from collections import Counter
 from pathlib import Path
 
 API = "http://localhost:8001/api/v1"
@@ -52,16 +56,127 @@ def api(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
         return -1, {"error": str(e)}
 
 
+# Column order assumed for rows outside a recognised ticket table.
+DEFAULT_COLUMNS = ["id", "title", "description", "squad", "size", "dependencies", "status"]
+REQUIRED_COLUMNS = {"id", "title", "squad"}
+
+
+def _split_row(line: str, keep_code: bool = False) -> list[str]:
+    """Split a markdown table row into cells. `\\|` is a literal pipe.
+
+    With keep_code, pipes inside `code spans` do not split the row either.
+    """
+    pattern = r"`[^`]*`|\\\||[^|]" if keep_code else r"\\\||[^|]"
+    row = line.strip().removeprefix("|")
+    cells, cell = [], ""
+    for token in re.findall(pattern + r"|\|", row):
+        if token == "|":
+            cells.append(cell.strip())
+            cell = ""
+        else:
+            cell += token.replace("\\|", "|")
+    if cell.strip():  # the closing pipe is optional
+        cells.append(cell.strip())
+    return cells
+
+
+def _parse_squad(squad: str) -> tuple[str, list[str]]:
+    """Return (lead, executors) from a cell like `Lead: Asha. Executor: Ravi`."""
+    squad = squad.replace("*", "")
+    nobody = ("tbd", "none", "unassigned")
+    lead_m = re.search(r"Lead:\s*@?(\w[\w-]*)", squad)
+    lead = lead_m.group(1).lower() if lead_m else ""
+    if lead in nobody:
+        lead = ""
+    executors = []
+    exec_m = re.search(r"Exec(?:utor)?[s]?:\s*(.+)", squad)
+    if exec_m:
+        skip = ("and", "parallel", "each", "split", "by", "page")
+        names = re.findall(r"\w[\w-]*", exec_m.group(1))
+        executors = [n.lower() for n in names if n.lower() not in skip + nobody]
+    return lead, executors
+
+
+def _parse_backlog(text: str) -> tuple[list[dict], list[str]]:
+    """Read every ticket table. Returns (tickets, warnings about skipped rows)."""
+    tickets: list[dict] = []
+    warnings: list[str] = []
+    priority = "p2"
+    columns: list[str] | None = None  # columns of the ticket table we are inside
+    in_table = in_fence = False
+
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+        if in_fence:
+            continue
+
+        if not line.lstrip().startswith("|"):
+            in_table, columns = False, None
+            m = re.match(r"#{2,4}\s+P([0-3])\b", line, re.IGNORECASE)
+            if m:
+                priority = f"p{m.group(1)}"
+            continue
+
+        cells = _split_row(line)
+        if not in_table:
+            in_table = True
+            header = [c.strip("*` ").lower() for c in cells]
+            if REQUIRED_COLUMNS <= set(header):
+                columns = header
+                continue
+        if all(re.fullmatch(r":?-+:?", c) for c in cells):
+            continue
+
+        expected = columns or DEFAULT_COLUMNS
+        if len(cells) > len(expected):
+            cells = _split_row(line, keep_code=True)
+        if columns is None:
+            # Not a ticket table, unless the row itself is unmistakably a ticket.
+            if len(cells) != len(expected) or not re.fullmatch(r"\w+-\d+", cells[0]):
+                continue
+        elif len(cells) > len(expected):
+            warnings.append(
+                f"line {number}: {len(cells)} cells but {len(expected)} columns "
+                f"(write a literal pipe as \\|): {line.strip()[:60]}"
+            )
+            continue
+
+        row = dict(zip(expected, cells + [""] * (len(expected) - len(cells))))
+        ticket_id = row["id"].strip("*` ")
+        if not re.fullmatch(r"(?=.*\d)\w[\w.-]*", ticket_id) or not row["title"]:
+            warnings.append(f"line {number}: needs an ID with a number (T1, TASK-001) and a title: {line.strip()[:60]}")
+            continue
+
+        lead, executors = _parse_squad(row["squad"])
+        tickets.append({
+            "external_id": ticket_id,
+            "title": f"[{ticket_id}] {row['title']}",
+            "description": f"{row.get('description', '')}\n\nSquad: {row['squad']}\n"
+                           f"Size: {row.get('size', '').lower()}\nDependencies: {row.get('dependencies', '')}",
+            "priority": priority,
+            "assignee_name": executors[0] if executors else lead,
+            "lead": lead,
+            "executors": executors,
+            "status": "todo",
+        })
+    return tickets, warnings
+
+
 def parse_sprint_md(filepath: str) -> dict:
-    """Parse a SPRINT_*.md file into structured data. Handles multiple formats."""
-    text = Path(filepath).read_text()
+    """Parse a SPRINT_*.md file into structured data. Handles multiple formats.
+
+    `warnings` lists ticket rows that could not be read, with line numbers.
+    """
+    text = Path(filepath).read_text(encoding="utf-8")
 
     result = {
-        "name": "",
+        "name": Path(filepath).stem,
         "goal": "",
         "start_date": "",
         "end_date": "",
         "tickets": [],
+        "warnings": [],
     }
 
     # ── Extract sprint name from H1 ──
@@ -129,49 +244,7 @@ def parse_sprint_md(filepath: str) -> dict:
             result["goal"] = m.group(1).strip().strip('"')
 
     # ── Parse tickets — Format 1: | ID | Title | Description | Squad | Size | Deps | Status |
-    current_priority = "p2"
-    for line in text.splitlines():
-        if re.match(r"###\s+P0", line, re.IGNORECASE):
-            current_priority = "p0"
-        elif re.match(r"###\s+P1", line, re.IGNORECASE):
-            current_priority = "p1"
-        elif re.match(r"###\s+P2", line, re.IGNORECASE):
-            current_priority = "p2"
-
-        m = re.match(
-            r"\|\s*(\w+-\d+)\s*\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*(\w+)\s*\|\s*(.+?)\s*\|\s*(\w+)\s*\|",
-            line,
-        )
-        if m:
-            ticket_id = m.group(1).strip()
-            title = m.group(2).strip()
-            description = m.group(3).strip()
-            squad = m.group(4).strip()
-            size = m.group(5).strip().lower()
-            deps = m.group(6).strip()
-
-            lead = ""
-            executors = []
-            lead_m = re.search(r"Lead:\s*(\w+)", squad)
-            if lead_m:
-                lead = lead_m.group(1).lower()
-            exec_m = re.search(r"Exec(?:utor)?[s]?:\s*(.+?)(?:\||$)", squad)
-            if exec_m:
-                names = re.findall(r"(\w+)", exec_m.group(1))
-                executors = [n.lower() for n in names if n.lower() not in ("and", "parallel", "each", "split", "by", "page")]
-
-            assignee = executors[0] if executors else lead
-
-            result["tickets"].append({
-                "external_id": ticket_id,
-                "title": f"[{ticket_id}] {title}",
-                "description": f"{description}\n\nSquad: {squad}\nSize: {size}\nDependencies: {deps}",
-                "priority": current_priority,
-                "assignee_name": assignee,
-                "lead": lead,
-                "executors": executors,
-                "status": "todo",
-            })
+    result["tickets"], result["warnings"] = _parse_backlog(text)
 
     # ── Parse tickets — Format 2: | Time | Agent | Task | What |
     if not result["tickets"]:
@@ -223,20 +296,12 @@ def resolve_or_create_agent(name: str, existing: dict[str, int]) -> int | None:
             if a["name"] == name:
                 return a["id"]
 
-    # Create new agent
-    sc, body = api("POST", "/tracking/auto-register", {
-        "agent_name": name,
-        "task_description": "Auto-registered from sprint plan",
-        "cwd": "",
-        "session_id": f"sprint-register-{name}",
-    })
+    # Create new agent. Not /tracking/auto-register: that also opens a session and
+    # a ticket, and fails without a project directory. The agent has not started yet.
+    sc, body = api("POST", "/agents/register", {"name": name, "display_name": name.replace("-", " ").title()})
     if sc == 201:
-        agent_id = body.get("agent_id")
-        if agent_id:
-            existing[name] = agent_id
-            # End the dummy session
-            api("POST", f"/tracking/sessions/sprint-register-{name}/end", {"status": "completed"})
-            return agent_id
+        existing[name] = body["agent"]["id"]
+        return existing[name]
 
     return None
 
@@ -256,6 +321,88 @@ def resolve_project(cwd: str) -> int | None:
     if sc == 201:
         return body.get("id")
     return None
+
+
+class IngestError(Exception):
+    """The board's current state could not be read, or must not be changed."""
+
+
+def acquire_ingest_lock():
+    """Wait until no other ingest runs on this machine. Close the result to release.
+
+    The Write hook and the watcher can pick up the same file at the same moment;
+    without this both would see "no such sprint" and create it twice.
+    """
+    handle = open(__file__, "rb")
+    try:
+        import fcntl
+        fcntl.flock(handle, fcntl.LOCK_EX)
+    except ImportError:  # Windows has no flock
+        pass
+    return handle
+
+
+def ticket_metadata(sprint_name: str, ticket: dict) -> str:
+    """Metadata that ties a board ticket to its row, even if it is renamed or moved."""
+    return json.dumps({"sprint_plan": sprint_name, "sprint_task_id": ticket["external_id"]})
+
+
+def _task_id_on_board(ticket: dict, sprint_name: str, sprint_id: int) -> str | None:
+    """Which row of this sprint plan a board ticket came from, if any."""
+    try:
+        metadata = json.loads(ticket.get("metadata") or "{}")
+    except ValueError:
+        metadata = {}
+    if isinstance(metadata, dict) and "sprint_task_id" in metadata:
+        return metadata["sprint_task_id"] if metadata.get("sprint_plan") == sprint_name else None
+    # Tickets created before the metadata existed only have the title prefix.
+    if ticket.get("sprint_id") == sprint_id:
+        m = re.match(r"\[([^\]]+)\]", ticket.get("title") or "")
+        return m.group(1) if m else None
+    return None
+
+
+def plan_ingest(project_id: int, sprint_data: dict) -> tuple[dict | None, list[dict]]:
+    """Compare a parsed file with the board.
+
+    Returns (existing sprint or None, tickets that still have to be created).
+    Raises IngestError rather than guessing, because a wrong guess duplicates work.
+    """
+    name = sprint_data["name"]
+    sc, body = api("GET", f"/sprints/?project_id={project_id}")
+    if sc != 200:
+        raise IngestError(f"Could not list sprints ({sc}): {body}")
+    matches = [s for s in body["data"] if s["name"] == name]
+    if not matches:
+        return None, sprint_data["tickets"]
+    closed = ("completed", "cancelled")
+    sprint = next((s for s in matches if s["status"] not in closed), matches[0])
+
+    on_board: Counter = Counter()
+    page = pages = 1
+    while page <= pages:
+        sc, body = api("GET", f"/tickets/?project_id={project_id}&per_page=200&page={page}")
+        if sc != 200:
+            raise IngestError(f"Could not list tickets ({sc}): {body}")
+        on_board.update(_task_id_on_board(t, name, sprint["id"]) for t in body["data"])
+        pages = body["pagination"]["pages"]
+        page += 1
+
+    # Count instead of using a set: a day-by-day plan can list one task twice.
+    missing = []
+    for t in sprint_data["tickets"]:
+        if on_board[t["external_id"]] > 0:
+            on_board[t["external_id"]] -= 1
+        else:
+            missing.append(t)
+
+    if missing and sprint["status"] in closed:
+        ids = ", ".join(t["external_id"] for t in missing)
+        raise IngestError(
+            f"Sprint '{name}' (#{sprint['id']}) is already {sprint['status']}, so {ids} "
+            "was not added. Give the sprint a new name in the file to start a new one."
+        )
+    return sprint, missing
 
 
 def main():
@@ -281,6 +428,9 @@ def main():
     print(f"  Tickets: {len(sprint_data['tickets'])}")
     print(f"{'='*60}\n")
 
+    for warning in sprint_data["warnings"]:
+        print(f"  WARNING: skipped {warning}")
+
     # Count by priority
     by_p = {}
     for t in sprint_data["tickets"]:
@@ -301,27 +451,48 @@ def main():
             print(f"  [{t['priority']}] {t['external_id']:10s} {t['title'][:50]:50s} → {t['assignee_name']}")
         return
 
+    if not sprint_data["tickets"]:
+        print("\nERROR: No tickets found, so nothing was created. A ticket table needs the columns ID, Title and Squad.")
+        sys.exit(1)
+
+    with acquire_ingest_lock():
+        ingest(args, sprint_data)
+
+
+def ingest(args: argparse.Namespace, sprint_data: dict) -> None:
+    """Create whatever the board is missing. Exits with status 1 on failure."""
     # Resolve project
-    project_path = args.project or str(Path(filepath).parent)
+    project_path = args.project or str(Path(args.file).parent)
     project_id = resolve_project(project_path)
     if not project_id:
         print("ERROR: Could not resolve project")
         sys.exit(1)
     print(f"\n  Project ID: {project_id}")
 
-    # Create sprint
-    sc, body = api("POST", "/sprints/", {
-        "name": sprint_data["name"],
-        "goal": sprint_data["goal"],
-        "project_id": project_id,
-        "start_date": sprint_data["start_date"],
-        "end_date": sprint_data["end_date"],
-    })
-    if sc != 201:
-        print(f"ERROR creating sprint: {body}")
+    # Reuse the sprint if it is on the board already, otherwise create it
+    try:
+        sprint, new_tickets = plan_ingest(project_id, sprint_data)
+    except IngestError as e:
+        print(f"ERROR: {e}")
         sys.exit(1)
-    sprint_id = body["id"]
-    print(f"  Sprint ID: {sprint_id}")
+    if sprint:
+        known = len(sprint_data["tickets"]) - len(new_tickets)
+        print(f"  Sprint ID: {sprint['id']} (already on the board with {known} of these tickets)")
+        if sprint["status"] != "planning":
+            args.activate = False  # already started, or finished
+    else:
+        sc, sprint = api("POST", "/sprints/", {
+            "name": sprint_data["name"],
+            "goal": sprint_data["goal"],
+            "project_id": project_id,
+            "start_date": sprint_data["start_date"],
+            "end_date": sprint_data["end_date"],
+        })
+        if sc != 201:
+            print(f"ERROR creating sprint: {sprint}")
+            sys.exit(1)
+        print(f"  Sprint ID: {sprint['id']}")
+    sprint_id = sprint["id"]
 
     if args.activate:
         api("POST", f"/sprints/{sprint_id}/activate")
@@ -330,7 +501,7 @@ def main():
     # Resolve agents
     print("\n  Registering agents...")
     agent_cache: dict[str, int] = {}
-    for name in sorted(agents_needed):
+    for name in sorted({t["assignee_name"] for t in new_tickets if t["assignee_name"]}):
         aid = resolve_or_create_agent(name, agent_cache)
         if aid:
             print(f"    {name}: id={aid}")
@@ -338,10 +509,10 @@ def main():
             print(f"    {name}: FAILED")
 
     # Create tickets
-    print(f"\n  Creating {len(sprint_data['tickets'])} tickets...")
+    print(f"\n  Creating {len(new_tickets)} tickets...")
     created = 0
     failed = 0
-    for t in sprint_data["tickets"]:
+    for t in new_tickets:
         assignee_id = agent_cache.get(t["assignee_name"])
         payload = {
             "title": t["title"],
@@ -350,6 +521,7 @@ def main():
             "status": "todo",
             "project_id": project_id,
             "sprint_id": sprint_id,
+            "metadata": ticket_metadata(sprint_data["name"], t),
         }
         if assignee_id:
             payload["assignee_id"] = assignee_id
