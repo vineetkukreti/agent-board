@@ -342,3 +342,27 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
     attempt       INTEGER NOT NULL DEFAULT 1,
     created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
 );
+
+-- ============================================================
+-- GITHUB WEBHOOK INTAKE
+-- ============================================================
+-- Deliveries already applied, so that a redelivery changes nothing.
+CREATE TABLE IF NOT EXISTS github_deliveries (
+    delivery_id   TEXT    PRIMARY KEY,
+    event         TEXT    NOT NULL,
+    received_at   TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Latest result of each CI check per suite. blocker_id is set while this
+-- result still holds the blocker.
+CREATE TABLE IF NOT EXISTS github_check_results (
+    ticket_id     INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+    repo          TEXT    NOT NULL,
+    check_name    TEXT    NOT NULL,
+    suite_id      TEXT    NOT NULL,
+    head_sha      TEXT    NOT NULL,
+    started_at    TEXT    NOT NULL,
+    conclusion    TEXT    NOT NULL,
+    blocker_id    INTEGER REFERENCES blockers(id) ON DELETE SET NULL,
+    PRIMARY KEY (ticket_id, repo, check_name, suite_id)
+);
