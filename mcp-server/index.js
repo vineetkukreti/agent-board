@@ -9,6 +9,7 @@
  *   AGENT_BOARD_API_KEY   — agent API key (required)
  *   AGENT_BOARD_AGENT_NAME — agent name slug (e.g. "omkar", "rahul")
  *   AGENT_BOARD_URL       — board base URL (default: http://localhost:8001)
+ *   AGENT_BOARD_TIMEOUT_MS — limit for one API request (default: 10000)
  */
 
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -26,44 +27,86 @@ const BOARD_URL = (process.env.AGENT_BOARD_URL || "http://localhost:8001").repla
 const API_KEY = process.env.AGENT_BOARD_API_KEY || "";
 const AGENT_NAME = process.env.AGENT_BOARD_AGENT_NAME || "";
 
-// Resolved at startup
+const DEFAULT_TIMEOUT_MS = 10_000;
+const TIMEOUT_MS = (() => {
+  const value = Number(process.env.AGENT_BOARD_TIMEOUT_MS);
+  return Number.isInteger(value) && value > 0 ? value : DEFAULT_TIMEOUT_MS;
+})();
+const RETRY_DELAY_MS = 200;
+
+// Our own agent ID, cached by currentAgentId() after the first successful lookup
 let agentId = null;
-let agentRecord = null;
 
 // ---------------------------------------------------------------------------
 // HTTP helpers
 // ---------------------------------------------------------------------------
 
+/** A problem to show the caller as a tool error, without a stack trace. */
+class ToolError extends Error {}
+
 /**
- * Make an authenticated request to the Agent Board API.
- * Returns { ok, status, data } — never throws on HTTP errors.
+ * Make one authenticated request to the Agent Board API.
+ * Returns { ok, status, data } and never throws. Status 0 means that no usable
+ * response arrived.
  */
-async function apiFetch(path, options = {}) {
+async function sendOnce(path, options) {
   const url = `${BOARD_URL}/api/v1${path}`;
   const headers = {
     "Content-Type": "application/json",
     ...(API_KEY ? { Authorization: `Bearer ${API_KEY}` } : {}),
-    ...(options.headers || {}),
   };
 
   try {
     const response = await fetch(url, {
       ...options,
       headers,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
     });
 
-    let data;
     const contentType = response.headers.get("content-type") || "";
-    if (contentType.includes("application/json")) {
-      data = await response.json();
-    } else {
-      data = await response.text();
-    }
+    const data = contentType.includes("application/json")
+      ? await response.json()
+      : await response.text();
 
     return { ok: response.ok, status: response.status, data };
   } catch (err) {
-    return { ok: false, status: 0, data: { detail: err.message } };
+    const timedOut = err.name === "TimeoutError";
+    const code = err.cause?.code;
+    return {
+      ok: false,
+      status: 0,
+      timedOut,
+      // The connection was never made, so the board cannot have acted on it
+      neverSent: code === "ECONNREFUSED" || code === "ENOTFOUND",
+      data: {
+        detail: timedOut
+          ? `no response from Agent Board at ${BOARD_URL} within ${TIMEOUT_MS} ms`
+          : `could not reach Agent Board at ${BOARD_URL} (${code || err.message})`,
+      },
+    };
   }
+}
+
+/**
+ * Like sendOnce, plus failure handling that depends on the method:
+ * - Reads are retried once after a connection error or a 502/503/504.
+ * - Writes are never retried, because that could create a second ticket or
+ *   comment. If the outcome is unknown, the error says so.
+ */
+async function apiFetch(path, options) {
+  const result = await sendOnce(path, options);
+  if (result.ok) return result;
+
+  if (options.method === "GET") {
+    const transient =
+      (result.status === 0 && !result.timedOut) || [502, 503, 504].includes(result.status);
+    if (!transient) return result;
+    await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+    return sendOnce(path, options);
+  }
+
+  const outcomeUnknown = (result.status === 0 && !result.neverSent) || result.status >= 500;
+  return { ...result, outcomeUnknown };
 }
 
 function apiPost(path, body) {
@@ -88,20 +131,25 @@ function apiPut(path, body) {
 // Response formatting
 // ---------------------------------------------------------------------------
 
+/** Describe a failed API result, e.g. "Error 404: Ticket not found". */
+function describeError(result) {
+  const detail =
+    typeof result.data === "object"
+      ? result.data?.detail ?? result.data
+      : result.data;
+  const text = typeof detail === "string" ? detail : JSON.stringify(detail);
+  const label = result.status === 0 ? "Error" : `Error ${result.status}`;
+  const warning = result.outcomeUnknown
+    ? "\nThe change may have been saved. Check the board before you try again."
+    : "";
+  return `${label}: ${text}${warning}`;
+}
+
 /** Wrap API result into an MCP tool response text block. */
 function toToolResult(result, successLabel) {
   if (!result.ok) {
-    const detail =
-      typeof result.data === "object"
-        ? result.data.detail || JSON.stringify(result.data)
-        : result.data;
     return {
-      content: [
-        {
-          type: "text",
-          text: `Error ${result.status}: ${detail}`,
-        },
-      ],
+      content: [{ type: "text", text: describeError(result) }],
       isError: true,
     };
   }
@@ -122,86 +170,79 @@ function toToolResult(result, successLabel) {
 }
 
 // ---------------------------------------------------------------------------
-// Agent ID resolution
+// Name resolution
+//
+// Every lookup throws a ToolError when the board can't be read or the name is
+// unknown. Callers resolve all names before their first write, so a typo never
+// leaves a half-finished change behind.
 // ---------------------------------------------------------------------------
 
-/**
- * Look up the agent by name slug and cache the ID for the session lifetime.
- * Called once at startup and falls back to a lazy lookup on first tool use.
- */
-async function resolveAgent() {
-  if (!AGENT_NAME) return;
-
-  const result = await apiGet(`/agents/?per_page=200`);
-  if (!result.ok) {
-    process.stderr.write(
-      `[agent-board-mcp] Warning: could not resolve agent name '${AGENT_NAME}': ${result.status}\n`
-    );
-    return;
+/** Fetch every agent, across all pages. */
+async function listAgents() {
+  const agents = [];
+  for (let page = 1, pages = 1; page <= pages; page++) {
+    const result = await apiGet(`/agents/?per_page=200&page=${page}`);
+    if (!result.ok) throw new ToolError(`Could not look up agents. ${describeError(result)}`);
+    agents.push(...(result.data.data || []));
+    pages = result.data.pagination?.pages ?? 1;
   }
-
-  const agents = result.data.data || [];
-  const match = agents.find(
-    (a) =>
-      a.name === AGENT_NAME ||
-      a.display_name?.toLowerCase() === AGENT_NAME.toLowerCase()
-  );
-
-  if (match) {
-    agentId = match.id;
-    agentRecord = match;
-    process.stderr.write(
-      `[agent-board-mcp] Resolved agent '${AGENT_NAME}' => id=${agentId}\n`
-    );
-  } else {
-    process.stderr.write(
-      `[agent-board-mcp] Warning: agent '${AGENT_NAME}' not found in registry\n`
-    );
-  }
+  return agents;
 }
 
 /**
- * Resolve project_id from a project name or numeric string.
- * Returns null if not found.
+ * Find a record by numeric ID, or by the given fields in order of preference.
+ * Returns undefined if nothing matches.
  */
-async function resolveProjectId(project) {
-  if (!project) return null;
+function findRecord(records, ref, fields) {
+  const wanted = String(ref).trim().toLowerCase();
+  if (/^\d+$/.test(wanted)) return records.find((r) => r.id === Number(wanted));
+  for (const field of fields) {
+    const match = records.find((r) => r[field]?.toLowerCase() === wanted);
+    if (match) return match;
+  }
+  return undefined;
+}
 
-  // If it's already a number
-  if (/^\d+$/.test(String(project))) return parseInt(project, 10);
+/** Resolve an agent name, display name or numeric ID to its record. */
+async function resolveAgent(ref) {
+  const match = findRecord(await listAgents(), ref, ["name", "display_name"]);
+  if (!match) throw new ToolError(`Error: agent '${ref}' not found`);
+  return match;
+}
 
+/** Resolve a project slug, name or numeric ID to its ID. */
+async function resolveProjectId(ref) {
   const result = await apiGet("/projects/");
-  if (!result.ok) return null;
-
-  const projects = result.data.data || [];
-  const match = projects.find(
-    (p) =>
-      p.name?.toLowerCase() === String(project).toLowerCase() ||
-      p.slug?.toLowerCase() === String(project).toLowerCase()
-  );
-
-  return match ? match.id : null;
+  if (!result.ok) throw new ToolError(`Could not look up projects. ${describeError(result)}`);
+  const match = findRecord(result.data.data || [], ref, ["slug", "name"]);
+  if (!match) throw new ToolError(`Error: project '${ref}' not found`);
+  return match.id;
 }
 
 /**
- * Resolve agent_id from a name slug.
- * Returns null if not found.
+ * ID of the agent this server acts for, or null if AGENT_BOARD_AGENT_NAME is
+ * not set. Only a success is cached, so the server recovers when the board
+ * starts, or the agent registers, later than the server itself.
  */
-async function resolveAgentId(name) {
-  if (!name) return null;
-  if (/^\d+$/.test(String(name))) return parseInt(name, 10);
+async function currentAgentId() {
+  if (agentId !== null || !AGENT_NAME) return agentId;
+  const match = findRecord(await listAgents(), AGENT_NAME, ["name", "display_name"]);
+  if (!match) {
+    throw new ToolError(
+      `Error: agent '${AGENT_NAME}' (AGENT_BOARD_AGENT_NAME) is not registered on the board`
+    );
+  }
+  agentId = match.id;
+  return agentId;
+}
 
-  const result = await apiGet("/agents/?per_page=200");
-  if (!result.ok) return null;
-
-  const agents = result.data.data || [];
-  const match = agents.find(
-    (a) =>
-      a.name === name ||
-      a.display_name?.toLowerCase() === name.toLowerCase()
-  );
-
-  return match ? match.id : null;
+/** Like currentAgentId, for tools that cannot work without an identity. */
+async function requireAgentId() {
+  const id = await currentAgentId();
+  if (id === null) {
+    throw new ToolError("Error: AGENT_BOARD_AGENT_NAME is not set, so the acting agent is unknown.");
+  }
+  return id;
 }
 
 // ---------------------------------------------------------------------------
@@ -438,25 +479,17 @@ async function handleCreateTicket(args) {
   const { title, project, priority = "p2", description, assignee } = args;
 
   const projectId = await resolveProjectId(project);
-  if (projectId === null) {
-    return {
-      content: [{ type: "text", text: `Error: project '${project}' not found` }],
-      isError: true,
-    };
-  }
+  const reporterId = await currentAgentId();
+  const assigneeId = assignee ? (await resolveAgent(assignee)).id : null;
 
   const body = {
     title,
     project_id: projectId,
     priority,
     ...(description ? { description } : {}),
-    ...(agentId ? { reporter_id: agentId } : {}),
+    ...(reporterId !== null ? { reporter_id: reporterId } : {}),
+    ...(assigneeId !== null ? { assignee_id: assigneeId } : {}),
   };
-
-  if (assignee) {
-    const assigneeId = await resolveAgentId(assignee);
-    if (assigneeId !== null) body.assignee_id = assigneeId;
-  }
 
   const result = await apiPost("/tickets/", body);
   return toToolResult(result, `Ticket created.`);
@@ -519,22 +552,10 @@ async function handleUpdateTicket(args) {
 async function handleComment(args) {
   const { ticket_id, body } = args;
 
-  if (!agentId) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: "Error: AGENT_BOARD_AGENT_NAME not set or agent not found. " +
-                "Cannot determine author_id for comment.",
-        },
-      ],
-      isError: true,
-    };
-  }
-
+  const authorId = await requireAgentId();
   const result = await apiPost(`/tickets/${ticket_id}/comments`, {
     body,
-    author_id: agentId,
+    author_id: authorId,
   });
   return toToolResult(result, `Comment added to ticket #${ticket_id}.`);
 }
@@ -545,8 +566,7 @@ async function handleBlockTicket(args) {
   const blockBody = { reason };
 
   if (blocked_by_agent) {
-    const blockerId = await resolveAgentId(blocked_by_agent);
-    if (blockerId !== null) blockBody.blocked_by_agent_id = blockerId;
+    blockBody.blocked_by_agent_id = (await resolveAgent(blocked_by_agent)).id;
   }
 
   const result = await apiPost(`/tickets/${ticket_id}/block`, blockBody);
@@ -565,30 +585,13 @@ async function handleDoneTicket(args) {
 async function handleSubmitStandup(args) {
   const { yesterday, today, blockers, project } = args;
 
-  if (!agentId) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: "Error: AGENT_BOARD_AGENT_NAME not set or agent not resolved. " +
-                "Set AGENT_BOARD_AGENT_NAME to the agent's name slug.",
-        },
-      ],
-      isError: true,
-    };
-  }
-
   const body = {
-    agent_id: agentId,
+    agent_id: await requireAgentId(),
     yesterday,
     today,
     ...(blockers ? { blockers } : {}),
+    ...(project ? { project_id: await resolveProjectId(project) } : {}),
   };
-
-  if (project) {
-    const projectId = await resolveProjectId(project);
-    if (projectId !== null) body.project_id = projectId;
-  }
 
   const result = await apiPost("/standups/", body);
   return toToolResult(result, "Standup submitted.");
@@ -597,29 +600,7 @@ async function handleSubmitStandup(args) {
 async function handleGetMyTickets(args) {
   const { assignee, status: filterStatus } = args || {};
 
-  let targetId = agentId;
-
-  if (assignee) {
-    targetId = await resolveAgentId(assignee);
-    if (targetId === null) {
-      return {
-        content: [{ type: "text", text: `Error: agent '${assignee}' not found` }],
-        isError: true,
-      };
-    }
-  }
-
-  if (targetId === null) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: "Error: no assignee specified and AGENT_BOARD_AGENT_NAME not set.",
-        },
-      ],
-      isError: true,
-    };
-  }
+  const targetId = assignee ? (await resolveAgent(assignee)).id : await requireAgentId();
 
   let path = `/tickets/?assignee_id=${targetId}&per_page=100`;
   if (filterStatus) path += `&status=${filterStatus}`;
@@ -667,22 +648,19 @@ async function handleGetDashboard() {
 async function handleAssignTicket(args) {
   const { ticket_id, agent_name } = args;
 
-  const targetAgentId = await resolveAgentId(agent_name);
-  if (targetAgentId === null) {
-    return {
-      content: [{ type: "text", text: `Error: agent '${agent_name}' not found` }],
-      isError: true,
-    };
-  }
+  const agent = await resolveAgent(agent_name);
 
   const result = await apiPut(`/tickets/${ticket_id}`, {
-    assignee_id: targetAgentId,
+    assignee_id: agent.id,
   });
   return toToolResult(result, `Ticket #${ticket_id} assigned to '${agent_name}'.`);
 }
 
 async function handleRequestReview(args) {
   const { ticket_id, reviewer_agent, message } = args;
+
+  const reviewer = await resolveAgent(reviewer_agent);
+  const authorId = await currentAgentId();
 
   // Step 1: Move ticket to review status
   const reviewResult = await apiPost(`/tickets/${ticket_id}/review`, {});
@@ -691,7 +669,7 @@ async function handleRequestReview(args) {
   }
 
   // Step 2: Post a comment tagging the reviewer
-  if (!agentId) {
+  if (authorId === null) {
     // Still succeed on status change; warn about missing comment author
     return {
       content: [
@@ -707,12 +685,12 @@ async function handleRequestReview(args) {
   }
 
   const commentBody =
-    `@${reviewer_agent} — review requested.` +
+    `@${reviewer.name} — review requested.` +
     (message ? `\n\n${message}` : "");
 
   const commentResult = await apiPost(`/tickets/${ticket_id}/comments`, {
     body: commentBody,
-    author_id: agentId,
+    author_id: authorId,
   });
 
   if (!commentResult.ok) {
@@ -722,8 +700,7 @@ async function handleRequestReview(args) {
           type: "text",
           text:
             `Ticket #${ticket_id} moved to review.\n` +
-            `Warning: could not post reviewer comment — ${commentResult.status}: ` +
-            `${commentResult.data?.detail || commentResult.data}\n\n` +
+            `Warning: could not post reviewer comment. ${describeError(commentResult)}\n\n` +
             JSON.stringify(reviewResult.data, null, 2),
         },
       ],
@@ -735,7 +712,7 @@ async function handleRequestReview(args) {
       {
         type: "text",
         text:
-          `Ticket #${ticket_id} moved to review. Comment posted tagging @${reviewer_agent}.\n\n` +
+          `Ticket #${ticket_id} moved to review. Comment posted tagging @${reviewer.name}.\n\n` +
           JSON.stringify(reviewResult.data, null, 2),
       },
     ],
@@ -793,6 +770,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   try {
     return await handler(args || {});
   } catch (err) {
+    if (err instanceof ToolError) {
+      return { content: [{ type: "text", text: err.message }], isError: true };
+    }
     // Never crash the MCP server — surface the error as a tool response
     return {
       content: [
@@ -819,23 +799,28 @@ async function main() {
     );
   }
 
-  // Resolve agent identity from the registry
-  if (AGENT_NAME) {
-    await resolveAgent();
-  } else {
+  // Connect first: a slow or stopped board must not hold up the MCP handshake
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  process.stderr.write(`[agent-board-mcp] Server running. Board: ${BOARD_URL}\n`);
+
+  if (!AGENT_NAME) {
     process.stderr.write(
       "[agent-board-mcp] Warning: AGENT_BOARD_AGENT_NAME not set. " +
         "Tools that require an agent ID (comments, standup) will fail.\n"
     );
+    return;
   }
 
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
-
-  process.stderr.write(
-    `[agent-board-mcp] Server running. Board: ${BOARD_URL} | ` +
-      `Agent: ${AGENT_NAME || "(none)"} (id=${agentId ?? "unresolved"})\n`
-  );
+  // Early check for the log only. Tools look the agent up again if this fails.
+  try {
+    const id = await currentAgentId();
+    process.stderr.write(`[agent-board-mcp] Resolved agent '${AGENT_NAME}' => id=${id}\n`);
+  } catch (err) {
+    process.stderr.write(
+      `[agent-board-mcp] Warning: ${err.message}. Will try again when a tool needs it.\n`
+    );
+  }
 }
 
 main().catch((err) => {
