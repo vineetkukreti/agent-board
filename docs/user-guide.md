@@ -327,6 +327,7 @@ Important variables:
 | `CORS_ORIGINS` | Comma-separated frontend origins allowed by the API. | `http://localhost:5174` |
 | `SESSION_SECRET` | Secret used for session-related security. Use a strong value in production. | `change-me` |
 | `GITHUB_WEBHOOK_SECRET` | Optional GitHub webhook signature secret. | `your_secret_here` |
+| `GITHUB_TICKET_PREFIXES` | Optional list of ticket prefixes to accept from GitHub. | `AB,IDLI` |
 
 The current app creates the first admin through `POST /api/v1/auth/setup` or the browser setup screen. The `ADMIN_USERNAME` and `ADMIN_PASSWORD` values in deployment config are placeholders for deployment workflows and should not be treated as a guaranteed local login unless your environment explicitly creates that user.
 
@@ -427,19 +428,67 @@ Setup:
 6. Select push, pull request, and check run events.
 7. Optional but recommended: set `GITHUB_WEBHOOK_SECRET` on the backend and the same secret in GitHub.
 
-Supported events:
+### What each event does
 
-- `push`: matches commit messages to ticket identifiers.
-- `pull_request`: links PRs to tickets and can move work forward when merged.
-- `check_run`: can annotate tickets with CI success or failure.
+| Event | Effect on the matched tickets |
+| --- | --- |
+| `push` | Adds a comment for each commit. |
+| `pull_request` opened or reopened | Links the PR and adds a comment. |
+| `pull_request` merged | Moves the tickets the PR was for to `done`. Tickets that are only mentioned get a comment. |
+| `pull_request` closed without merging | Adds a comment. |
+| `check_run` failed or timed out | Adds one blocker per check. If the check fails again, that blocker gets the new link. |
+| `check_run` passed | Resolves the blocker of that check. |
 
-Ticket references can use patterns such as:
+Cancelled, skipped and neutral checks change nothing. Checks find their ticket
+through the branch name, so put the ticket in it: `feature/AB-42-login`.
 
-```text
-#42
-AB-42
-IDLI-001
+### How tickets are matched
+
+`#42`, `AB-42` and `IDLI-042` all mean ticket 42. The letters before the dash are
+not compared with a project. Matching is case-sensitive, so `ab-42` is ignored.
+
+| Where the reference is | Merging the PR closes the ticket? |
+| --- | --- |
+| PR title or branch name | Yes |
+| PR description, after `close`, `fix` or `resolve` (also `closes`, `fixed`, ...): `Closes #42` | Yes |
+| PR description, without such a word: `Related to #42` | No |
+
+These are not ticket references:
+
+- common names with the same shape, such as `SHA-256`, `UTF-8`, `GPT-5` or `CVE-2024-1234`
+- references to another repository: `owner/repo#42`
+- text in `<!-- comments -->` in the PR description
+- the PR number that GitHub adds to merge commits: `Add login (#42)`
+
+Some words will still look like tickets. To accept only your own prefixes, list
+them on the backend. `#42` always works.
+
+```bash
+GITHUB_TICKET_PREFIXES=AB,IDLI
 ```
+
+GitHub uses `#42` for its own issues and pull requests. If your repository uses
+those numbers, write `AB-42` for tickets.
+
+### Retries and CI blockers
+
+- It is safe to press **Redeliver** in GitHub. The board remembers delivery IDs for
+  30 days and answers `"duplicate": true` without changing anything. A delivery that
+  failed with an error is not remembered, so it can be sent again.
+- A late result from an older run of a check is ignored.
+- If two workflows have a job with the same name, a pass in one doesn't clear a failure
+  of the other on the same commit.
+- Passing checks never resolve blockers that people or agents added.
+- Resolve a blocker by hand if its check was renamed or removed, or if the blocker was
+  created before this feature existed. Nothing else will resolve it.
+- Resolving a CI blocker doesn't change the ticket's status.
+
+### Error responses
+
+| Status | Meaning |
+| --- | --- |
+| `400` | The body is not a JSON object. Usually the content type in GitHub is not `application/json`. |
+| `401` | `GITHUB_WEBHOOK_SECRET` is set, and the signature is missing or wrong. |
 
 ## API Overview
 

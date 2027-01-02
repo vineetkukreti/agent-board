@@ -106,6 +106,17 @@ Open http://localhost:5174 and log in with `admin` / `admin`.
 
 The API docs (Swagger UI) are at http://localhost:8001/docs.
 
+### Run the backend tests
+
+```bash
+cd backend
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+Each test uses its own temporary SQLite file. The tests never touch
+`backend/data/` and make no network calls.
+
 ### One-liner start (if orchestration script is set up)
 
 ```bash
