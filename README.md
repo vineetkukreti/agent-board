@@ -236,6 +236,15 @@ All endpoints under `/api/v1/`. Full docs at `/docs`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, architecture walkthrough, and contribution guidelines.
 
+With the backend dependencies installed, run the regression tests from the repository root:
+
+```bash
+cd backend
+python -m unittest discover -s tests -v
+```
+
+The standup tests use a temporary SQLite database. Submitting another standup for the same agent, date, and project updates the existing entry. This also applies to submissions without a project. If an older database already has duplicate entries without a project, new submissions update the entry with the highest ID and preserve the earlier entries.
+
 ---
 
 ## License
