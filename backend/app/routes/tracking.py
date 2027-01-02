@@ -28,6 +28,8 @@ from pydantic import BaseModel
 from app.database import get_db
 from app.middleware.auth import require_auth
 from app.realtime import broadcast
+from app.services.activity_service import log_activity
+from app.services.withdrawal_service import get_missing_withdrawal_checks
 
 router = APIRouter()
 
@@ -472,28 +474,59 @@ async def end_session(
              body.cache_write_tokens, cost, duration, now),
         )
 
-        # Close ticket if session completed
+        # Close ticket if session completed (unless withdrawal cleanup checks remain)
+        ticket_auto_closed = False
+        pending_withdrawal_checks: list[str] = []
         if body.status == "completed":
-            await db.execute(
-                "UPDATE tickets SET status='done', close_summary=?, closed_at=?, updated_at=? WHERE id=? AND status != 'done'",
-                (body.summary or "Completed by agent", now, now, ticket_id),
-            )
-
-            # Auto-complete sprint if all tickets are done
-            cursor = await db.execute("SELECT sprint_id FROM tickets WHERE id = ?", (ticket_id,))
-            t_row = await cursor.fetchone()
-            if t_row and t_row["sprint_id"]:
-                s_id = t_row["sprint_id"]
+            pending_withdrawal_checks = await get_missing_withdrawal_checks(db, ticket_id)
+            if pending_withdrawal_checks:
                 cursor = await db.execute(
-                    "SELECT COUNT(*) as remaining FROM tickets WHERE sprint_id = ? AND status NOT IN ('done', 'cancelled')",
-                    (s_id,),
+                    "SELECT project_id, status FROM tickets WHERE id = ?",
+                    (ticket_id,),
                 )
-                r = await cursor.fetchone()
-                if r and r["remaining"] == 0:
+                t_info = await cursor.fetchone()
+                if t_info and t_info["status"] == "in_progress":
                     await db.execute(
-                        "UPDATE sprints SET status = 'completed', updated_at = ? WHERE id = ? AND status = 'active'",
-                        (now, s_id),
+                        "UPDATE tickets SET status='review', updated_at=? WHERE id=?",
+                        (now, ticket_id),
                     )
+                if t_info:
+                    await log_activity(
+                        db,
+                        event_type="ticket.close_blocked_withdrawal_checks",
+                        entity_type="ticket",
+                        entity_id=ticket_id,
+                        agent_id=session["agent_id"],
+                        project_id=t_info["project_id"],
+                        old_value=t_info["status"],
+                        new_value="review" if t_info["status"] == "in_progress" else t_info["status"],
+                        summary=(
+                            f"Ticket #{ticket_id} held from auto-close: missing "
+                            f"withdrawal checks ({', '.join(pending_withdrawal_checks)})"
+                        ),
+                    )
+            else:
+                await db.execute(
+                    "UPDATE tickets SET status='done', close_summary=?, closed_at=?, updated_at=? WHERE id=? AND status != 'done'",
+                    (body.summary or "Completed by agent", now, now, ticket_id),
+                )
+                ticket_auto_closed = True
+
+                # Auto-complete sprint if all tickets are done
+                cursor = await db.execute("SELECT sprint_id FROM tickets WHERE id = ?", (ticket_id,))
+                t_row = await cursor.fetchone()
+                if t_row and t_row["sprint_id"]:
+                    s_id = t_row["sprint_id"]
+                    cursor = await db.execute(
+                        "SELECT COUNT(*) as remaining FROM tickets WHERE sprint_id = ? AND status NOT IN ('done', 'cancelled')",
+                        (s_id,),
+                    )
+                    r = await cursor.fetchone()
+                    if r and r["remaining"] == 0:
+                        await db.execute(
+                            "UPDATE sprints SET status = 'completed', updated_at = ? WHERE id = ? AND status = 'active'",
+                            (now, s_id),
+                        )
 
     await db.commit()
 
@@ -505,7 +538,12 @@ async def end_session(
         "cost_usd": cost,
     })
 
-    return {"ok": True, "cost_usd": cost, "session_id": session_id}
+    response = {"ok": True, "cost_usd": cost, "session_id": session_id}
+    if ticket_id and body.status == "completed":
+        response["ticket_auto_closed"] = ticket_auto_closed
+        if pending_withdrawal_checks:
+            response["pending_withdrawal_checks"] = pending_withdrawal_checks
+    return response
 
 
 @router.get("/sessions")

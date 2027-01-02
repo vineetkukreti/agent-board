@@ -39,6 +39,14 @@ import aiosqlite
 from app.database import get_db
 from app.middleware.auth import get_current_admin, require_auth
 from app.services.activity_service import log_activity
+from app.services.withdrawal_service import (
+    apply_inline_and_verify_close,
+    ensure_withdrawal_checks_verified,
+    ensure_withdrawal_checks_verified_bulk,
+    get_withdrawal_cleanup,
+    get_withdrawal_record,
+    preserve_withdrawal_metadata,
+)
 
 router = APIRouter()
 
@@ -130,6 +138,14 @@ class BulkAssign(BaseModel):
 class BulkStatus(BaseModel):
     ticket_ids: list[int]
     status: str
+
+
+class DoneTicketBody(BaseModel):
+    close_summary: Optional[str] = None
+    must_remove_checked: Optional[bool] = None
+    must_remove_note: Optional[str] = None
+    must_keep_checked: Optional[bool] = None
+    must_keep_note: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -329,6 +345,12 @@ async def get_ticket(ticket_id: int, db: aiosqlite.Connection = Depends(get_db))
     ticket = row_to_dict(row)
     ticket["comments"] = comments
     ticket["blockers"] = blockers
+    withdrawal = get_withdrawal_record(ticket.get("metadata"))
+    if withdrawal is not None:
+        ticket["withdrawal"] = withdrawal
+    withdrawal_cleanup = get_withdrawal_cleanup(ticket.get("metadata"))
+    if withdrawal_cleanup is not None:
+        ticket["withdrawal_cleanup"] = withdrawal_cleanup
     return ticket
 
 
@@ -340,7 +362,7 @@ async def update_ticket(
     _current=Depends(require_auth),
 ):
     cursor = await db.execute(
-        "SELECT id, project_id FROM tickets WHERE id = ?", (ticket_id,)
+        "SELECT id, project_id, metadata FROM tickets WHERE id = ?", (ticket_id,)
     )
     ticket = await cursor.fetchone()
     if ticket is None:
@@ -355,6 +377,8 @@ async def update_ticket(
         valid_statuses = {"todo", "in_progress", "review", "done", "blocked", "cancelled"}
         if body.status not in valid_statuses:
             raise HTTPException(status_code=422, detail=f"status must be one of {valid_statuses}")
+        if body.status == "done":
+            await ensure_withdrawal_checks_verified(db, ticket_id)
         updates["status"] = body.status
     if body.priority is not None:
         valid = {"p0", "p1", "p2", "p3"}
@@ -370,7 +394,9 @@ async def update_ticket(
     if body.tags is not None:
         updates["tags"] = body.tags
     if body.metadata is not None:
-        updates["metadata"] = body.metadata
+        updates["metadata"] = preserve_withdrawal_metadata(
+            ticket["metadata"], body.metadata
+        )
     if body.close_summary is not None:
         updates["close_summary"] = body.close_summary
 
@@ -538,12 +564,22 @@ async def review_ticket(
 async def done_ticket(
     ticket_id: int,
     close_summary: Optional[str] = None,
+    body: Optional[DoneTicketBody] = None,
     db: aiosqlite.Connection = Depends(get_db),
     _current=Depends(require_auth),
 ):
+    await apply_inline_and_verify_close(
+        db,
+        ticket_id,
+        must_remove_checked=body.must_remove_checked if body else None,
+        must_remove_note=body.must_remove_note if body else None,
+        must_keep_checked=body.must_keep_checked if body else None,
+        must_keep_note=body.must_keep_note if body else None,
+    )
+    resolved_summary = close_summary or (body.close_summary if body else None)
     extra: dict = {"closed_at": "datetime('now')"}
-    if close_summary:
-        extra["close_summary"] = close_summary
+    if resolved_summary:
+        extra["close_summary"] = resolved_summary
     return await _transition(ticket_id, "done", db, extra_fields=extra)
 
 
@@ -772,6 +808,9 @@ async def bulk_status(
     valid = {"todo", "in_progress", "review", "done", "blocked", "cancelled"}
     if body.status not in valid:
         raise HTTPException(status_code=422, detail=f"status must be one of {valid}")
+
+    if body.status == "done":
+        await ensure_withdrawal_checks_verified_bulk(db, body.ticket_ids)
 
     placeholders = ",".join("?" * len(body.ticket_ids))
     await db.execute(

@@ -22,6 +22,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 
 from app.database import get_db_ctx
 from app.services.activity_service import log_activity
+from app.services.withdrawal_service import get_missing_withdrawal_checks
 
 router = APIRouter()
 logger = logging.getLogger("agent_board.github")
@@ -248,29 +249,57 @@ async def _handle_pull_request(payload: dict) -> dict:
                 })
 
                 current_status = ticket["status"]
-                if current_status not in ("done", "cancelled"):
-                    await db.execute(
-                        "UPDATE tickets SET status = 'done', closed_at = datetime('now'), "
-                        "updated_at = datetime('now') WHERE id = ?",
-                        (tid,),
+                missing_checks = await get_missing_withdrawal_checks(db, tid)
+                if missing_checks:
+                    if current_status in ("todo", "in_progress"):
+                        await db.execute(
+                            "UPDATE tickets SET status = 'review', updated_at = datetime('now') WHERE id = ?",
+                            (tid,),
+                        )
+                        await log_activity(
+                            db,
+                            event_type="ticket.close_blocked_withdrawal_checks",
+                            entity_type="ticket",
+                            entity_id=tid,
+                            agent_id=None,
+                            project_id=ticket["project_id"],
+                            old_value=current_status,
+                            new_value="review",
+                            summary=(
+                                f"Ticket #{tid} held in review after PR #{pr_number} merge: "
+                                f"missing withdrawal checks ({', '.join(missing_checks)})"
+                            ),
+                        )
+                    comment = (
+                        f"**Pull Request Merged:** [#{pr_number} {pr_title}]({pr_url})\n"
+                        f"Ticket **not** auto-closed because withdrawal cleanup checks "
+                        f"are still pending: `{', '.join(missing_checks)}`."
                     )
-                    await log_activity(
-                        db,
-                        event_type="ticket.done",
-                        entity_type="ticket",
-                        entity_id=tid,
-                        agent_id=None,
-                        project_id=ticket["project_id"],
-                        old_value=current_status,
-                        new_value="done",
-                        summary=f"Ticket #{tid} auto-closed: PR #{pr_number} merged",
-                    )
+                    await _add_comment(db, tid, comment, ticket["project_id"])
+                else:
+                    if current_status not in ("done", "cancelled"):
+                        await db.execute(
+                            "UPDATE tickets SET status = 'done', closed_at = datetime('now'), "
+                            "updated_at = datetime('now') WHERE id = ?",
+                            (tid,),
+                        )
+                        await log_activity(
+                            db,
+                            event_type="ticket.done",
+                            entity_type="ticket",
+                            entity_id=tid,
+                            agent_id=None,
+                            project_id=ticket["project_id"],
+                            old_value=current_status,
+                            new_value="done",
+                            summary=f"Ticket #{tid} auto-closed: PR #{pr_number} merged",
+                        )
 
-                comment = (
-                    f"**Pull Request Merged:** [#{pr_number} {pr_title}]({pr_url})\n"
-                    f"Ticket automatically moved to **done**."
-                )
-                await _add_comment(db, tid, comment, ticket["project_id"])
+                    comment = (
+                        f"**Pull Request Merged:** [#{pr_number} {pr_title}]({pr_url})\n"
+                        f"Ticket automatically moved to **done**."
+                    )
+                    await _add_comment(db, tid, comment, ticket["project_id"])
 
             elif action == "closed" and not pr_merged:
                 # PR closed without merge
