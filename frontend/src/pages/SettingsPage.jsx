@@ -811,11 +811,11 @@ function GitHubTab() {
               },
               {
                 event: 'pull_request',
-                desc: 'Links PRs to tickets via title/description/branch. Auto-moves ticket to done on merge. Notes when PR is closed without merge.',
+                desc: 'Links PRs to tickets via title/description/branch. On merge, moves tickets in the title or branch to done. In the description, write "Closes #123".',
               },
               {
                 event: 'check_run',
-                desc: 'On CI success, adds a green badge to the ticket. On CI failure, adds a blocker to the ticket.',
+                desc: 'Finds the ticket in the branch name. A failed check adds a blocker. The blocker is resolved when that check passes.',
               },
             ].map(({ event, desc }) => (
               <div key={event} className="flex gap-3 items-start">
